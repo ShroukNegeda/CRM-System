@@ -1,0 +1,1011 @@
+// ============================================================
+// Travel CRM — full schema (phases 1-21). PostgreSQL + Prisma.
+// Money = Decimal(14,2). Never hard-delete history tables.
+// ============================================================
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+// ---------------- ENUMS ----------------
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+enum Presence {
+  ONLINE
+  BUSY
+  IDLE
+  OFFLINE
+}
+enum DepartmentType {
+  MANAGEMENT
+  SALES
+  TREASURY_ACCOUNTING
+  OPERATIONS
+  TRANSLATION
+  ADS
+}
+enum Channel {
+  WHATSAPP
+  MESSENGER
+}
+enum ChannelStatus {
+  ACTIVE
+  NEEDS_ATTENTION
+  DISABLED
+}
+enum ConversationStatus {
+  OPEN
+  PENDING
+  ESCALATED
+  CLOSED
+}
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+enum MessageType {
+  TEXT
+  IMAGE
+  DOCUMENT
+  AUDIO
+  VIDEO
+  LOCATION
+  TEMPLATE
+  SYSTEM
+  UNSUPPORTED
+}
+enum DeliveryStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+enum Qualification {
+  UNSET
+  POTENTIAL
+  NOT_POTENTIAL
+}
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  CONVERTED
+  LOST
+}
+enum AssignmentStrategy {
+  MANUAL
+  ROUND_ROBIN
+  LEAST_LOADED
+}
+enum FileStatus {
+  DRAFT
+  AWAITING_PAYMENT
+  SENT_TO_OPERATIONS
+  IN_PROGRESS
+  WAITING_DOCUMENTS
+  WAITING_TRANSLATION
+  READY_TO_SUBMIT
+  SUBMITTED
+  MODIFICATION_REQUIRED
+  APPROVED
+  REJECTED
+  DELIVERED
+  CLOSED
+}
+enum PaymentClassification {
+  FULLY_PAID
+  PARTIALLY_PAID
+  PAY_AFTER_APPROVAL
+}
+enum PaymentRequestStatus {
+  OPEN
+  PROOF_RECEIVED
+  SENT_FOR_CHECK
+  CONFIRMED
+  REJECTED
+  OVERDUE
+}
+enum PaymentStatus {
+  PENDING_VERIFICATION
+  CONFIRMED
+  REJECTED
+}
+enum LineItemType {
+  SERVICE
+  TRANSLATION
+  OTHER
+}
+enum OperationResultType {
+  APPROVED
+  MODIFICATION_REQUIRED
+  REJECTED
+}
+enum TranslationStatus {
+  REQUESTED
+  ASSIGNED
+  IN_PROGRESS
+  DELIVERED
+  REVIEWED
+  CLOSED
+}
+enum TranslationDocKind {
+  ORIGINAL
+  TRANSLATED
+}
+enum DocRequirementStatus {
+  REQUIRED
+  RECEIVED
+  MISSING
+  NEEDS_EDIT
+}
+enum SlaType {
+  SEND_TO_OPERATIONS_REMINDER
+  AUTO_FORWARD_TO_OPERATIONS
+  TREASURY_REVIEW
+  OPERATIONS_UPLOAD_24H
+  OPERATIONS_LEADER_ESCALATION
+  HELP_REQUEST
+}
+enum SlaStatus {
+  RUNNING
+  REMINDED
+  BREACHED
+  DONE
+  CANCELLED
+}
+enum CommissionRole {
+  SALES
+  OPERATIONS
+  TRANSLATOR
+  TEAM_LEADER
+  OTHER
+}
+enum CommissionStatus {
+  PENDING
+  ACCRUED
+  PAID
+  CANCELLED
+}
+enum CampaignStatus {
+  ACTIVE
+  PAUSED
+  ENDED
+}
+enum AdPlatform {
+  FACEBOOK
+  INSTAGRAM
+  WHATSAPP
+  GOOGLE
+  TIKTOK
+  OTHER
+}
+enum RevenueKind {
+  SERVICE
+  TRANSLATION
+  OTHER
+}
+enum PermissionEffect {
+  ALLOW
+  DENY
+}
+enum ReassignMode {
+  ALL
+  BULK
+}
+enum ReassignStrategy {
+  MANUAL
+  EQUAL
+}
+enum TaskStatus {
+  OPEN
+  DONE
+  CANCELLED
+}
+enum HelpRequestStatus {
+  OPEN
+  ACCEPTED
+  RESOLVED
+}
+
+// ---------------- IDENTITY & ORG ----------------
+model Department {
+  id        String         @id @default(cuid())
+  type      DepartmentType @unique
+  name      String
+  isActive  Boolean        @default(true)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  teams     Team[]
+  users     User[]
+}
+
+model Team {
+  id             String           @id @default(cuid())
+  departmentId   String
+  name           String
+  leaderId       String?          @unique
+  isActive       Boolean          @default(true)
+  strategy       AssignmentStrategy @default(ROUND_ROBIN)
+  maxOpenChats   Int              @default(30)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  department     Department       @relation(fields: [departmentId], references: [id])
+  leader         User?            @relation("TeamLeader", fields: [leaderId], references: [id])
+  members        User[]           @relation("TeamMembers")
+  channelAccounts ChannelAccount[]
+  conversations  Conversation[]
+  customers      Customer[]
+  files          CustomerFile[]
+  leads          Lead[]
+  @@index([departmentId])
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  description String?
+  isSystem    Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  permissions RolePermission[]
+  users       User[]
+  invitations UserInvitation[]
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  key         String           @unique
+  description String?
+  roles       RolePermission[]
+  overrides   UserPermissionOverride[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+}
+
+model UserPermissionOverride {
+  id           String           @id @default(cuid())
+  userId       String
+  permissionId String
+  effect       PermissionEffect
+  grantedById  String?
+  expiresAt    DateTime?
+  createdAt    DateTime         @default(now())
+  user         User             @relation("OverrideUser", fields: [userId], references: [id], onDelete: Cascade)
+  permission   Permission       @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  @@unique([userId, permissionId])
+  @@index([permissionId])
+}
+
+model User {
+  id            String     @id @default(cuid())
+  email         String     @unique
+  passwordHash  String?
+  fullName      String
+  phone         String?
+  status        UserStatus @default(INVITED)
+  presence      Presence   @default(OFFLINE)
+  lastSeenAt    DateTime?
+  departmentId  String
+  teamId        String?
+  roleId        String
+  isTeamLeader  Boolean    @default(false)
+  failedLogins  Int        @default(0)
+  lockedUntil   DateTime?
+  disabledAt    DateTime?
+  disabledById  String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  department    Department @relation(fields: [departmentId], references: [id])
+  team          Team?      @relation("TeamMembers", fields: [teamId], references: [id])
+  ledTeam       Team?      @relation("TeamLeader")
+  role          Role       @relation(fields: [roleId], references: [id])
+  overrides     UserPermissionOverride[] @relation("OverrideUser")
+  refreshTokens RefreshToken[]
+  resetTokens   PasswordResetToken[]
+  presenceLogs  PresenceLog[]
+  assignedConversations Conversation[] @relation("ConversationAssignee")
+  notifications Notification[]
+  tasks         FollowUpTask[] @relation("TaskAssignee")
+  ownedFiles    CustomerFile[] @relation("FileSalesOwner")
+  ownedLeads    Lead[]         @relation("LeadOwner")
+  ownedCustomers Customer[]    @relation("CustomerOwner")
+  @@index([departmentId])
+  @@index([teamId])
+  @@index([roleId])
+}
+
+model UserInvitation {
+  id           String    @id @default(cuid())
+  email        String
+  roleId       String
+  departmentId String
+  teamId       String?
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  revokedAt    DateTime?
+  invitedById  String
+  fullName     String?
+  createdAt    DateTime  @default(now())
+  role         Role      @relation(fields: [roleId], references: [id])
+  @@index([email])
+  @@index([roleId])
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String    @unique
+  familyId   String
+  userAgent  String?
+  ip         String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+  @@index([familyId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+}
+
+model PresenceLog {
+  id        String    @id @default(cuid())
+  userId    String
+  status    Presence
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, startedAt])
+}
+
+model TeamMembershipHistory {
+  id         String   @id @default(cuid())
+  userId     String
+  fromTeamId String?
+  toTeamId   String?
+  movedById  String?
+  movedAt    DateTime @default(now())
+  @@index([userId])
+}
+
+// ---------------- CHANNELS & CONVERSATIONS ----------------
+model ChannelAccount {
+  id                   String        @id @default(cuid())
+  channel              Channel
+  displayName          String
+  externalId           String
+  wabaId               String?
+  accessTokenEncrypted String?
+  appSecretEncrypted   String?
+  verifyToken          String?
+  teamId               String
+  status               ChannelStatus @default(ACTIVE)
+  lastError            String?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  team                 Team          @relation(fields: [teamId], references: [id])
+  conversations        Conversation[]
+  @@unique([channel, externalId])
+  @@index([teamId])
+}
+
+model Conversation {
+  id                 String             @id @default(cuid())
+  channelAccountId   String
+  teamId             String
+  customerId         String?
+  leadId             String?            @unique
+  externalContactId  String
+  contactName        String?
+  contactPhoneEnc    String?
+  contactPhoneHash   String?
+  assigneeId         String?
+  status             ConversationStatus @default(OPEN)
+  qualification      Qualification      @default(UNSET)
+  lastMessageAt      DateTime?
+  lastInboundAt      DateTime?
+  firstResponseAt    DateTime?
+  unreadCount        Int                @default(0)
+  isEscalated        Boolean            @default(false)
+  escalatedAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  channelAccount     ChannelAccount     @relation(fields: [channelAccountId], references: [id])
+  team               Team               @relation(fields: [teamId], references: [id])
+  customer           Customer?          @relation(fields: [customerId], references: [id])
+  assignee           User?              @relation("ConversationAssignee", fields: [assigneeId], references: [id])
+  messages           Message[]
+  notes              ConversationNote[]
+  assignments        ConversationAssignmentHistory[]
+  helpRequests       HelpRequest[]
+  lead               Lead?
+  files              CustomerFile[]
+  @@unique([channelAccountId, externalContactId])
+  @@index([teamId, status])
+  @@index([assigneeId])
+  @@index([customerId])
+  @@index([contactPhoneHash])
+  @@index([lastMessageAt])
+}
+
+model Message {
+  id                String           @id @default(cuid())
+  conversationId    String
+  direction         MessageDirection
+  type              MessageType      @default(TEXT)
+  body              String?
+  externalMessageId String?
+  deliveryStatus    DeliveryStatus   @default(SENT)
+  senderUserId      String?
+  errorCode         String?
+  isSystem          Boolean          @default(false)
+  sentAt            DateTime         @default(now())
+  createdAt         DateTime         @default(now())
+  conversation      Conversation     @relation(fields: [conversationId], references: [id])
+  attachments       MessageAttachment[]
+  @@unique([conversationId, externalMessageId])
+  @@index([conversationId, sentAt])
+  @@index([externalMessageId])
+}
+
+model MessageAttachment {
+  id           String   @id @default(cuid())
+  messageId    String
+  storageKey   String
+  mimeType     String
+  size         Int
+  originalName String?
+  createdAt    DateTime @default(now())
+  message      Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  @@index([messageId])
+}
+
+model ConversationNote {
+  id             String       @id @default(cuid())
+  conversationId String
+  authorId       String
+  body           String
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  @@index([conversationId])
+}
+
+model ConversationAssignmentHistory {
+  id             String       @id @default(cuid())
+  conversationId String
+  fromUserId     String?
+  toUserId       String?
+  byUserId       String?
+  reason         String?
+  batchId        String?
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  @@index([conversationId])
+  @@index([batchId])
+}
+
+model HelpRequest {
+  id             String            @id @default(cuid())
+  conversationId String
+  requestedById  String
+  leaderId       String?
+  status         HelpRequestStatus @default(OPEN)
+  note           String?
+  requestedAt    DateTime          @default(now())
+  respondedAt    DateTime?
+  conversation   Conversation      @relation(fields: [conversationId], references: [id])
+  @@index([conversationId])
+}
+
+model WebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String
+  eventKey    String    @unique
+  payload     Json
+  status      String    @default("RECEIVED")
+  error       String?
+  attempts    Int       @default(0)
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+  @@index([status])
+}
+
+// ---------------- SALES ----------------
+model Lead {
+  id               String        @id @default(cuid())
+  conversationId   String        @unique
+  teamId           String
+  ownerId          String?
+  qualification    Qualification @default(UNSET)
+  status           LeadStatus    @default(NEW)
+  channelAccountId String?
+  campaignId       String?
+  adId             String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  conversation     Conversation  @relation(fields: [conversationId], references: [id])
+  team             Team          @relation(fields: [teamId], references: [id])
+  owner            User?         @relation("LeadOwner", fields: [ownerId], references: [id])
+  campaign         AdCampaign?   @relation(fields: [campaignId], references: [id])
+  @@index([teamId, status])
+  @@index([ownerId])
+  @@index([campaignId])
+}
+
+model Customer {
+  id            String         @id @default(cuid())
+  fullName      String
+  phoneEnc      String?
+  phoneHash     String?
+  email         String?
+  nationality   String?
+  notes         String?
+  ownerId       String?
+  teamId        String
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  owner         User?          @relation("CustomerOwner", fields: [ownerId], references: [id])
+  team          Team           @relation(fields: [teamId], references: [id])
+  conversations Conversation[]
+  files         CustomerFile[]
+  @@unique([teamId, phoneHash])
+  @@index([ownerId])
+}
+
+model CustomerFile {
+  id                    String                @id @default(cuid())
+  referenceNumber       String                @unique
+  customerId            String
+  conversationId        String?
+  serviceType           String
+  status                FileStatus            @default(DRAFT)
+  classification        PaymentClassification @default(PAY_AFTER_APPROVAL)
+  salesOwnerId          String?
+  teamId                String
+  operationsAssigneeId  String?
+  translatorId          String?
+  campaignId            String?
+  sourceChannelAccountId String?
+  openedAt              DateTime              @default(now())
+  closedAt              DateTime?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  customer              Customer              @relation(fields: [customerId], references: [id])
+  conversation          Conversation?         @relation(fields: [conversationId], references: [id])
+  salesOwner            User?                 @relation("FileSalesOwner", fields: [salesOwnerId], references: [id])
+  team                  Team                  @relation(fields: [teamId], references: [id])
+  campaign              AdCampaign?           @relation(fields: [campaignId], references: [id])
+  contract              Contract?
+  events                FileLifecycleEvent[]
+  assignments           FileAssignmentHistory[]
+  tasks                 FollowUpTask[]
+  paymentRequests       PaymentRequest[]
+  payments              Payment[]
+  operationsTransfers   OperationsTransfer[]
+  documentRequirements  DocumentRequirement[]
+  submissions           OperationsSubmission[]
+  outcomes              OperationsOutcome[]
+  translationRequests   TranslationRequest[]
+  reviews               CustomerReview[]
+  revenues              Revenue[]
+  commissions           CommissionEntry[]
+  @@index([customerId])
+  @@index([salesOwnerId])
+  @@index([teamId, status])
+  @@index([campaignId])
+  @@index([operationsAssigneeId])
+}
+
+model Contract {
+  id                 String    @id @default(cuid())
+  fileId             String    @unique
+  serviceAmount      Decimal   @db.Decimal(14, 2)
+  translationRequired Boolean  @default(false)
+  translationAmount  Decimal   @default(0) @db.Decimal(14, 2)
+  totalAmount        Decimal   @db.Decimal(14, 2)
+  paidAmount         Decimal   @default(0) @db.Decimal(14, 2)
+  remainingAmount    Decimal   @db.Decimal(14, 2)
+  currency           String    @default("EGP")
+  version            Int       @default(1)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  file               CustomerFile @relation(fields: [fileId], references: [id])
+  lineItems          ContractLineItem[]
+  priceChanges       ContractPriceChange[]
+}
+
+model ContractLineItem {
+  id          String       @id @default(cuid())
+  contractId  String
+  type        LineItemType
+  label       String
+  amount      Decimal      @db.Decimal(14, 2)
+  addedById   String?
+  addedByRole String?
+  createdAt   DateTime     @default(now())
+  contract    Contract     @relation(fields: [contractId], references: [id])
+  @@index([contractId])
+}
+
+model ContractPriceChange {
+  id         String   @id @default(cuid())
+  contractId String
+  changedById String?
+  oldTotal   Decimal  @db.Decimal(14, 2)
+  newTotal   Decimal  @db.Decimal(14, 2)
+  reason     String?
+  at         DateTime @default(now())
+  contract   Contract @relation(fields: [contractId], references: [id])
+  @@index([contractId])
+}
+
+model FileLifecycleEvent {
+  id          String       @id @default(cuid())
+  fileId      String
+  type        String
+  actorId     String?
+  fromValue   String?
+  toValue     String?
+  meta        Json?
+  isAutomatic Boolean      @default(false)
+  at          DateTime     @default(now())
+  file        CustomerFile @relation(fields: [fileId], references: [id])
+  @@index([fileId, at])
+}
+
+model FileAssignmentHistory {
+  id         String       @id @default(cuid())
+  fileId     String
+  role       String
+  fromUserId String?
+  toUserId   String?
+  byUserId   String?
+  reason     String?
+  batchId    String?
+  at         DateTime     @default(now())
+  file       CustomerFile @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+  @@index([batchId])
+}
+
+model FollowUpTask {
+  id             String       @id @default(cuid())
+  fileId         String?
+  conversationId String?
+  assigneeId     String
+  title          String
+  dueAt          DateTime?
+  status         TaskStatus   @default(OPEN)
+  createdById    String?
+  createdAt      DateTime     @default(now())
+  completedAt    DateTime?
+  file           CustomerFile? @relation(fields: [fileId], references: [id])
+  assignee       User         @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  @@index([assigneeId, status])
+  @@index([fileId])
+}
+
+model ReassignmentBatch {
+  id            String           @id @default(cuid())
+  mode          ReassignMode
+  strategy      ReassignStrategy
+  fromUserId    String
+  performedById String
+  targetUserIds String[]
+  conversationsMoved Int         @default(0)
+  filesMoved    Int              @default(0)
+  customersMoved Int             @default(0)
+  tasksMoved    Int              @default(0)
+  createdAt     DateTime         @default(now())
+  @@index([fromUserId])
+}
+
+// ---------------- PAYMENTS & TREASURY ----------------
+model PaymentRequest {
+  id            String               @id @default(cuid())
+  fileId        String
+  status        PaymentRequestStatus @default(OPEN)
+  amountRequested Decimal?           @db.Decimal(14, 2)
+  messageSentAt DateTime?
+  messageSentById String?
+  createdAt     DateTime             @default(now())
+  file          CustomerFile         @relation(fields: [fileId], references: [id])
+  payments      Payment[]
+  @@index([fileId])
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  fileId          String
+  requestId       String?
+  amount          Decimal       @db.Decimal(14, 2)
+  method          String?
+  status          PaymentStatus @default(PENDING_VERIFICATION)
+  reportedAt      DateTime      @default(now())
+  confirmedAt     DateTime?
+  confirmedById   String?
+  rejectionReason String?
+  file            CustomerFile  @relation(fields: [fileId], references: [id])
+  request         PaymentRequest? @relation(fields: [requestId], references: [id])
+  proofs          PaymentProof[]
+  review          TreasuryReview?
+  @@index([fileId])
+  @@index([status])
+}
+
+model PaymentProof {
+  id               String    @id @default(cuid())
+  paymentId        String
+  storageKey       String
+  receivedAt       DateTime  @default(now())
+  sentForCheckAt   DateTime?
+  sentForCheckById String?
+  payment          Payment   @relation(fields: [paymentId], references: [id])
+  @@index([paymentId])
+}
+
+model TreasuryReview {
+  id           String    @id @default(cuid())
+  paymentId    String    @unique
+  assignedToId String?
+  deadlineAt   DateTime
+  reviewedAt   DateTime?
+  decision     String?
+  reason       String?
+  payment      Payment   @relation(fields: [paymentId], references: [id])
+}
+
+// ---------------- OPERATIONS & TRANSLATION ----------------
+model OperationsTransfer {
+  id            String       @id @default(cuid())
+  fileId        String
+  transferredAt DateTime     @default(now())
+  byUserId      String?
+  isAutomatic   Boolean      @default(false)
+  autoReason    String?
+  file          CustomerFile @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+}
+
+model DocumentRequirement {
+  id         String               @id @default(cuid())
+  fileId     String
+  name       String
+  status     DocRequirementStatus @default(REQUIRED)
+  storageKey String?
+  note       String?
+  updatedAt  DateTime             @updatedAt
+  file       CustomerFile         @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+}
+
+model OperationsSubmission {
+  id                   String       @id @default(cuid())
+  fileId               String
+  pdfKey               String
+  uploadedById         String
+  uploadedAt           DateTime     @default(now())
+  documentsCompletedAt DateTime?
+  customerNotifiedAt   DateTime?
+  file                 CustomerFile @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+}
+
+model OperationsOutcome {
+  id             String              @id @default(cuid())
+  fileId         String
+  result         OperationResultType
+  reason         String?
+  approvalPdfKey String?
+  recordedById   String
+  recordedAt     DateTime            @default(now())
+  customerReleasedAt DateTime?
+  file           CustomerFile        @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+}
+
+model TranslationRequest {
+  id            String            @id @default(cuid())
+  fileId        String
+  status        TranslationStatus @default(REQUESTED)
+  assigneeId    String?
+  requestedById String?
+  requestedAt   DateTime          @default(now())
+  deliveredAt   DateTime?
+  reviewedAt    DateTime?
+  file          CustomerFile      @relation(fields: [fileId], references: [id])
+  documents     TranslationDocument[]
+  @@index([fileId])
+  @@index([assigneeId])
+}
+
+model TranslationDocument {
+  id           String             @id @default(cuid())
+  requestId    String
+  kind         TranslationDocKind
+  storageKey   String
+  uploadedById String?
+  createdAt    DateTime           @default(now())
+  request      TranslationRequest @relation(fields: [requestId], references: [id])
+  @@index([requestId])
+}
+
+model CustomerReview {
+  id          String       @id @default(cuid())
+  fileId      String
+  rating      Int?
+  comment     String?
+  requestedAt DateTime     @default(now())
+  receivedAt  DateTime?
+  file        CustomerFile @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+}
+
+// ---------------- SLA & NOTIFICATIONS ----------------
+model SlaTimer {
+  id         String    @id @default(cuid())
+  type       SlaType
+  entityType String
+  entityId   String
+  startedAt  DateTime  @default(now())
+  remindAt   DateTime?
+  dueAt      DateTime
+  escalateAt DateTime?
+  status     SlaStatus @default(RUNNING)
+  resolvedAt DateTime?
+  meta       Json?
+  @@index([status, dueAt])
+  @@index([entityType, entityId])
+}
+
+model Notification {
+  id         String   @id @default(cuid())
+  userId     String
+  type       String
+  title      String
+  body       String?
+  entityType String?
+  entityId   String?
+  isRead     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, isRead])
+}
+
+// ---------------- FINANCE & ADS ----------------
+model ExpenseCategory {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  isActive  Boolean   @default(true)
+  expenses  Expense[]
+}
+
+model Expense {
+  id           String          @id @default(cuid())
+  categoryId   String
+  amount       Decimal         @db.Decimal(14, 2)
+  date         DateTime
+  description  String?
+  createdById  String?
+  campaignId   String?
+  createdAt    DateTime        @default(now())
+  category     ExpenseCategory @relation(fields: [categoryId], references: [id])
+  @@index([categoryId])
+}
+
+model Revenue {
+  id           String      @id @default(cuid())
+  fileId       String?
+  amount       Decimal     @db.Decimal(14, 2)
+  kind         RevenueKind
+  recognizedAt DateTime    @default(now())
+  file         CustomerFile? @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+}
+
+model CommissionRule {
+  id           String         @id @default(cuid())
+  role         CommissionRole
+  percent      Decimal        @db.Decimal(5, 2)
+  serviceType  String?
+  minFileValue Decimal?       @db.Decimal(14, 2)
+  isActive     Boolean        @default(true)
+  version      Int            @default(1)
+  createdAt    DateTime       @default(now())
+}
+
+model CommissionEntry {
+  id           String           @id @default(cuid())
+  fileId       String
+  userId       String
+  role         CommissionRole
+  baseAmount   Decimal          @db.Decimal(14, 2)
+  percent      Decimal          @db.Decimal(5, 2)
+  amount       Decimal          @db.Decimal(14, 2)
+  status       CommissionStatus @default(PENDING)
+  ruleSnapshot Json?
+  accruedAt    DateTime?
+  paidAt       DateTime?
+  file         CustomerFile     @relation(fields: [fileId], references: [id])
+  @@index([fileId])
+  @@index([userId, status])
+}
+
+model AdCampaign {
+  id        String         @id @default(cuid())
+  name      String
+  platform  AdPlatform
+  budget    Decimal        @db.Decimal(14, 2)
+  status    CampaignStatus @default(ACTIVE)
+  startDate DateTime?
+  endDate   DateTime?
+  createdAt DateTime       @default(now())
+  spends    AdSpend[]
+  leads     Lead[]
+  files     CustomerFile[]
+}
+
+model AdSpend {
+  id         String     @id @default(cuid())
+  campaignId String
+  amount     Decimal    @db.Decimal(14, 2)
+  date       DateTime
+  note       String?
+  campaign   AdCampaign @relation(fields: [campaignId], references: [id])
+  @@index([campaignId])
+}
+
+// ---------------- SYSTEM ----------------
+model SystemSetting {
+  key         String   @id
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String?
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?
+  at         DateTime @default(now())
+  @@index([entityType, entityId])
+  @@index([actorId, at])
+  @@index([action])
+}
+
+model Sequence {
+  key   String @id
+  value Int    @default(0)
+}
