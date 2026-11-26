@@ -11,13 +11,14 @@ import { logger } from './common/logger.js';
 import { prisma } from './common/prisma.js';
 import { errorHandler, notFoundHandler } from './middleware/http.js';
 import { authRouter } from './modules/auth/auth.routes.js';
-import { channelsRouter, webhookRouter } from './modules/channels/channels.routes.js';
+import { channelsRouter, webhookRouter, whatsappWebhookRouter } from './modules/channels/channels.routes.js';
 import { inboxRouter } from './modules/inbox/inbox.routes.js';
 import { notificationsRouter } from './modules/notifications/notifications.js';
 import { orgRouter } from './modules/org/org.routes.js';
 import { rbacRouter } from './modules/rbac/rbac.routes.js';
 import { reassignmentRouter } from './modules/sales/reassignment.routes.js';
 import { salesRouter } from './modules/sales/sales.routes.js';
+import { paymentsRouter } from './modules/payments/payments.routes.js';
 import { systemRouter } from './modules/system/system.routes.js';
 
 export function createApp() {
@@ -38,6 +39,7 @@ export function createApp() {
   app.get('/health/redis', (_req, res) => res.json({ status: 'not_configured', note: 'In-process queue is used; configure REDIS_URL + BullMQ for multi-instance production.' }));
   app.use('/api', rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: true, legacyHeaders: false, skip: () => !config.RATE_LIMIT_ENABLED || config.isTest, message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests' } } }));
   app.use('/webhooks', webhookRouter);
+  app.use('/api/webhooks', whatsappWebhookRouter);
   app.use('/api/auth', authRouter);
   app.use('/api', systemRouter);
   app.use('/api', orgRouter);
@@ -45,6 +47,7 @@ export function createApp() {
   app.use('/api/channels', channelsRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/reassignment', reassignmentRouter);
+  app.use('/api/payments', paymentsRouter);
   app.use('/api', inboxRouter);
   app.use('/api', salesRouter);
 

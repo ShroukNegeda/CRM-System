@@ -7,6 +7,7 @@ import { created, noContent, ok } from '../../common/response.js';
 import { actorOf, authenticate, h, requirePermission, validate } from '../../middleware/http.js';
 import { ALL_KEYS, PERMISSIONS } from './permissions.js';
 import { loadActor } from './policy.js';
+import { disconnectRoleSockets, disconnectUserSockets } from '../../realtime/socket.js';
 
 export const rbacRouter = Router();
 rbacRouter.use(authenticate);
@@ -21,13 +22,16 @@ rbacRouter.get('/roles', requirePermission('role.manage', 'user.create.all', 'us
   ok(res, (await prisma.role.findMany({ include: roleInclude, orderBy: { name: 'asc' } })).map(roleDto));
 }));
 
-const keys = z.array(z.string()).refine((a) => a.every((k) => ALL_KEYS.includes(k)), 'Unknown permission key');
+export const rolePermissionKeys = z.array(z.string())
+  .max(ALL_KEYS.length)
+  .refine((a) => new Set(a).size === a.length, 'Duplicate permission key')
+  .refine((a) => a.every((k) => ALL_KEYS.includes(k)), 'Unknown permission key');
 async function setRolePermissions(tx: any, roleId: string, permKeys: string[]) {
   const perms = await tx.permission.findMany({ where: { key: { in: permKeys } } });
   await tx.rolePermission.deleteMany({ where: { roleId } });
   await tx.rolePermission.createMany({ data: perms.map((p: any) => ({ roleId, permissionId: p.id })) });
 }
-rbacRouter.post('/roles', requirePermission('role.manage'), validate({ body: z.object({ name: z.string().min(2), description: z.string().optional(), permissions: keys.default([]), cloneFromRoleId: z.string().optional() }) }), h(async (req, res) => {
+rbacRouter.post('/roles', requirePermission('role.manage'), validate({ body: z.object({ name: z.string().min(2), description: z.string().optional(), permissions: rolePermissionKeys.default([]), cloneFromRoleId: z.string().optional() }) }), h(async (req, res) => {
   const { name, description, cloneFromRoleId } = req.body; let permKeys: string[] = req.body.permissions;
   if (cloneFromRoleId) {
     const src = await prisma.role.findUnique({ where: { id: cloneFromRoleId }, include: roleInclude });
@@ -43,7 +47,7 @@ rbacRouter.post('/roles', requirePermission('role.manage'), validate({ body: z.o
   await audit({ actorId: actorOf(req).id, action: 'role.create', entityType: 'Role', entityId: role.id, after: { name, permissions: permKeys }, req });
   created(res, roleDto(role));
 }));
-rbacRouter.put('/roles/:id', requirePermission('role.manage'), validate({ body: z.object({ name: z.string().min(2).optional(), description: z.string().optional(), permissions: keys.optional() }) }), h(async (req, res) => {
+rbacRouter.put('/roles/:id', requirePermission('role.manage'), validate({ body: z.object({ name: z.string().min(2).optional(), description: z.string().optional(), permissions: rolePermissionKeys.optional() }) }), h(async (req, res) => {
   const roleId = String(req.params.id);
   const before = await prisma.role.findUnique({ where: { id: roleId }, include: roleInclude });
   if (!before) throw NotFound();
@@ -53,6 +57,7 @@ rbacRouter.put('/roles/:id', requirePermission('role.manage'), validate({ body: 
     if (req.body.permissions) await setRolePermissions(tx, roleId, req.body.permissions);
     return tx.role.findUniqueOrThrow({ where: { id: roleId }, include: roleInclude });
   });
+  if (req.body.permissions !== undefined) await disconnectRoleSockets(roleId);
   await audit({ actorId: actorOf(req).id, action: 'role.update', entityType: 'Role', entityId: roleId, before: roleDto(before), after: roleDto(role), req });
   ok(res, roleDto(role));
 }));
@@ -82,6 +87,7 @@ rbacRouter.put('/users/:id/permissions/:key', requirePermission('permission.over
     update: { effect: req.body.effect, expiresAt: req.body.expiresAt ?? null, grantedById: actorOf(req).id },
     create: { userId, permissionId: perm.id, effect: req.body.effect, expiresAt: req.body.expiresAt, grantedById: actorOf(req).id },
   });
+  disconnectUserSockets(userId);
   await audit({ actorId: actorOf(req).id, action: 'permission.override_set', entityType: 'User', entityId: userId, after: { key, ...req.body }, req });
   ok(res, row);
 }));
@@ -89,6 +95,7 @@ rbacRouter.delete('/users/:id/permissions/:key', requirePermission('permission.o
   const perm = await prisma.permission.findUnique({ where: { key: String(req.params.key) } });
   if (!perm) throw NotFound();
   await prisma.userPermissionOverride.deleteMany({ where: { userId: String(req.params.id), permissionId: perm.id } });
+  disconnectUserSockets(String(req.params.id));
   await audit({ actorId: actorOf(req).id, action: 'permission.override_removed', entityType: 'User', entityId: String(req.params.id), after: { key: perm.key }, req });
   noContent(res);
 }));

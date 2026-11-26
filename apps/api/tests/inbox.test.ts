@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { config } from '../src/common/config.js';
 import { prisma } from '../src/common/prisma.js';
 import { drainQueue } from '../src/common/queue.js';
 import { MockProvider } from '../src/modules/channels/providers.js';
@@ -16,6 +17,17 @@ async function twoTeams() {
 }
 
 describe('webhooks', () => {
+  it('verifies the dedicated WhatsApp callback and rejects missing or incorrect handshake parameters', async () => {
+    const original = config.WHATSAPP_VERIFY_TOKEN;
+    config.WHATSAPP_VERIFY_TOKEN = 'verify-whatsapp-test';
+    try {
+      const valid = await api().get('/api/webhooks/meta/whatsapp').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'verify-whatsapp-test', 'hub.challenge': 'wa-challenge' });
+      expect(valid.status).toBe(200); expect(valid.text).toBe('wa-challenge'); expect(valid.headers['content-type']).toMatch(/text\/plain/);
+      expect((await api().get('/api/webhooks/meta/whatsapp').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'wrong', 'hub.challenge': 'x' })).status).toBe(403);
+      expect((await api().get('/api/webhooks/meta/whatsapp').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'verify-whatsapp-test' })).status).toBe(403);
+      expect((await api().get('/api/webhooks/meta/whatsapp').query({ 'hub.verify_token': 'verify-whatsapp-test', 'hub.challenge': 'x' })).status).toBe(403);
+    } finally { config.WHATSAPP_VERIFY_TOKEN = original; }
+  });
   it('verifies the subscription handshake', async () => {
     expect((await api().get('/webhooks/meta').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'verify-me', 'hub.challenge': '12345' })).text).toBe('12345');
     expect((await api().get('/webhooks/meta').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'nope', 'hub.challenge': '1' })).status).toBe(403);
@@ -25,6 +37,13 @@ describe('webhooks', () => {
     const r = await postWebhook('whatsapp', waText('WA_A', PHONE_A, 'wamid.1', 'hi'), { badSig: true });
     expect(r.status).toBe(401);
     expect(await prisma.conversation.count()).toBe(0); expect(await prisma.webhookEvent.count()).toBe(0);
+  });
+  it('acknowledges a signed WhatsApp delivery through the dedicated callback and integrates message, Inbox, and Lead', async () => {
+    const { A } = await twoTeams();
+    const r = await postWebhook('whatsapp', waText('WA_A', PHONE_A, 'wamid.dedicated', 'Hello from WhatsApp'));
+    expect(r.status).toBe(200);
+    const conv = await prisma.conversation.findUniqueOrThrow({ where: { channelAccountId_externalContactId: { channelAccountId: (await prisma.channelAccount.findUniqueOrThrow({ where: { channel_externalId: { channel: 'WHATSAPP', externalId: 'WA_A' } } })).id, externalContactId: PHONE_A } }, include: { messages: true, lead: true } });
+    expect(conv.teamId).toBe(A.team.id); expect(conv.messages).toHaveLength(1); expect(conv.messages[0].externalMessageId).toBe('wamid.dedicated'); expect(conv.lead).not.toBeNull();
   });
   it('is idempotent: the same payload twice (Meta retry) creates one message / one lead', async () => {
     await twoTeams();

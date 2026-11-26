@@ -84,6 +84,22 @@ describe('invitations', () => {
     await prisma.userInvitation.updateMany({ data: { expiresAt: new Date(Date.now() - 1000) } });
     expect((await api().post('/api/auth/accept-invite').send({ token, password: 'Passw0rd123' })).status).toBe(400);
   });
+  it('resends an invitation with a replacement single-use token', async () => {
+    const admin = await superToken(); const team = await mkTeam('Resend Team');
+    const created = await api().post('/api/users').set(auth(admin)).send({ email: 'resend@t.test', fullName: 'Resend User', roleId: (await role('Sales Agent')).id, departmentId: (await dept('SALES')).id, teamId: team.id });
+    expect(created.status).toBe(201);
+    const originalToken = tokenFromMail(/token=([\w-]+)/);
+    const invitations = await api().get('/api/invitations').set(auth(admin));
+    const invitation = invitations.body.data.find((item: { email: string }) => item.email === 'resend@t.test');
+
+    const resent = await api().post(`/api/invitations/${invitation.id}/resend`).set(auth(admin));
+    expect(resent.status).toBe(200);
+    expect(outbox[outbox.length - 1].to).toBe('resend@t.test');
+    const replacementToken = tokenFromMail(/token=([\w-]+)/);
+    expect(replacementToken).not.toBe(originalToken);
+    expect((await api().post('/api/auth/accept-invite').send({ token: originalToken, password: 'Passw0rd123' })).status).toBe(400);
+    expect((await api().post('/api/auth/accept-invite').send({ token: replacementToken, password: 'Passw0rd123' })).status).toBe(204);
+  });
 });
 
 describe('password reset', () => {
@@ -101,5 +117,15 @@ describe('password reset', () => {
     expect((await api().post('/api/auth/reset-password').send({ token, password: 'NewPassw0rd9' })).status).toBe(400);
     expect((await api().post('/api/auth/login').send({ email: u.email, password: 'NewPassw0rd9' })).status).toBe(200);
     expect((await api().post('/api/auth/refresh').set('Cookie', cookie)).status).toBe(401);
+  });
+  it('invalidates all outstanding reset links after a successful reset', async () => {
+    const u = await mkUser('Sales Agent');
+    await api().post('/api/auth/forgot-password').send({ email: u.email });
+    const firstToken = tokenFromMail(/token=([\w-]+)/);
+    await api().post('/api/auth/forgot-password').send({ email: u.email });
+    const secondToken = tokenFromMail(/token=([\w-]+)/);
+
+    expect((await api().post('/api/auth/reset-password').send({ token: firstToken, password: 'NewPassw0rd9' })).status).toBe(204);
+    expect((await api().post('/api/auth/reset-password').send({ token: secondToken, password: 'OtherPassw0rd8' })).status).toBe(400);
   });
 });

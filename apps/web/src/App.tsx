@@ -23,6 +23,7 @@ const Channels = lazy(() => import('./pages/Channels'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Audit = lazy(() => import('./pages/Audit'));
 const Profile = lazy(() => import('./pages/Profile'));
+const Payments = lazy(() => import('./pages/Payments'));
 
 export function Forbidden() { const { t } = useT(); return <Card><div className="empty"><Icon name="lock" size={40} /><h2>403</h2><p>{t('forbidden')}</p></div></Card>; }
 function NotFoundPage() { const { t } = useT(); return <div className="auth-form" style={{ minHeight: '100vh' }}><div className="auth-card empty"><h1>404</h1><p>{t('notFound')}</p><Link to="/">{t('nav.dashboard')}</Link></div></div>; }
@@ -63,7 +64,7 @@ export function App() {
           <Route path="settings" element={P(['settings.manage'], <Settings />)} />
           <Route path="audit" element={P(['audit.read'], <Audit />)} />
           {/* modules delivered in later phases keep their place in the navigation */}
-          <Route path="payments" element={P(['payment.confirm', 'payment.read'], <Soon title={t('nav.payments')} />)} />
+          <Route path="payments" element={P(['payment.confirm', 'payment.read', 'payment.request.send', 'treasury.accounts.view', 'treasury.accounts.create', 'treasury.accounts.manage', 'treasury.requests.view', 'treasury.requests.review', 'treasury.receipts.create', 'treasury.transactions.view', 'treasury.reports.view'], <Payments />)} />
           <Route path="operations" element={P(['operations.manage'], <Soon title={t('nav.operations')} />)} />
           <Route path="translation" element={P(['translation.manage'], <Soon title={t('nav.translation')} />)} />
           <Route path="finance" element={P(['finance.read', 'finance.manage'], <Soon title={t('nav.finance')} />)} />

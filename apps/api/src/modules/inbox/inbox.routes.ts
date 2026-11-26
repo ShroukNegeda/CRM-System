@@ -80,17 +80,25 @@ inboxRouter.post('/conversations/:id/read', h(async (req, res) => {
 async function assertCanReply(a: Actor, c: { assigneeId: string | null }) {
   if (!can(a, 'conversation.reply')) throw Forbidden('Missing permission: conversation.reply');
 }
+// Authorize before Multer buffers a potentially large upload in memory.
+const authorizeMediaReply = h(async (req, _res, next) => {
+  const a = actorOf(req);
+  const c = await getScopedConversation(a, String(req.params.id));
+  await assertCanReply(a, c);
+  next();
+});
 inboxRouter.post('/conversations/:id/messages', validate({ body: z.object({ text: z.string().min(1).max(4000) }) }), h(async (req, res) => {
   const a = actorOf(req); const c = await getScopedConversation(a, String(req.params.id)); await assertCanReply(a, c);
   created(res, messageDto(await sendOutbound(c.id, { kind: 'text', text: req.body.text }, a.id)));
 }));
-inboxRouter.post('/conversations/:id/messages/media', upload.single('file'), h(async (req, res) => {
+inboxRouter.post('/conversations/:id/messages/media', authorizeMediaReply, upload.single('file'), h(async (req, res) => {
   const a = actorOf(req); const c = await getScopedConversation(a, String(req.params.id)); await assertCanReply(a, c);
   if (!req.file) throw BadRequest('file is required');
   const m = await sendOutbound(c.id, { kind: 'media', data: req.file.buffer, mimeType: req.file.mimetype, filename: req.file.originalname, caption: req.body?.caption }, a.id);
   created(res, messageDto(await prisma.message.findUniqueOrThrow({ where: { id: m.id }, include: { attachments: true } })));
 }));
-inboxRouter.post('/conversations/:id/messages/template', validate({ body: z.object({ name: z.string().min(1), language: z.string().default('en'), params: z.array(z.string()).optional() }) }), h(async (req, res) => {
+export const templateMessageBody = z.object({ name: z.string().min(1), language: z.string().default('en'), params: z.array(z.string().max(1000)).max(50).optional() });
+inboxRouter.post('/conversations/:id/messages/template', validate({ body: templateMessageBody }), h(async (req, res) => {
   const a = actorOf(req); const c = await getScopedConversation(a, String(req.params.id)); await assertCanReply(a, c);
   created(res, messageDto(await sendOutbound(c.id, { kind: 'template', ...req.body }, a.id)));
 }));

@@ -3,7 +3,8 @@ import { io as client } from 'socket.io-client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from '../src/common/prisma.js';
 import { initSocket } from '../src/realtime/socket.js';
-import { app, fbText, mkChannel, mkSalesTeam, mkUser, postWebhook, resetDb, tokenFor } from './helpers.js';
+import { bus } from '../src/common/events.js';
+import { api, app, auth, fbText, mkChannel, mkSalesTeam, mkUser, postWebhook, resetDb, superToken, tokenFor } from './helpers.js';
 
 let server: http.Server; let port = 0;
 beforeAll(async () => { server = http.createServer(app); initSocket(server); await new Promise<void>((r) => server.listen(0, r)); port = (server.address() as any).port; });
@@ -52,5 +53,27 @@ describe('Socket.IO realtime', () => {
     const s2 = await connect(await tokenFor(u.email)); let kicked = false; s2.on('disconnect', () => { kicked = true; });
     const { killUserSessions } = await import('../src/modules/auth/auth.routes.js'); await killUserSessions(u.id); await wait(300);
     expect(kicked).toBe(true); expect(admin.id).toBeTruthy();
+  });
+  it('drops team-room access immediately after a per-user permission is revoked', async () => {
+    const A = await mkSalesTeam('permission-revocation', 1); const leader = A.leader;
+    const leaderToken = await tokenFor(leader.email);
+    const first = await connect(leaderToken); const firstEvents: unknown[] = [];
+    first.on('conversation.updated', (event) => firstEvents.push(event));
+    bus.emit('conversation.updated', { conversationId: 'before-revocation', teamId: A.team.id, assigneeId: null });
+    await wait(100);
+    expect(firstEvents).toHaveLength(1);
+
+    const kicked = new Promise<void>((resolve) => first.once('disconnect', () => resolve()));
+    const admin = auth(await superToken());
+    const revoked = await api().put(`/api/rbac/users/${leader.id}/permissions/conversation.read.team`).set(admin).send({ effect: 'DENY' });
+    expect(revoked.status).toBe(200);
+    await kicked;
+
+    const reconnected = await connect(leaderToken); const afterEvents: unknown[] = [];
+    reconnected.on('conversation.updated', (event) => afterEvents.push(event));
+    bus.emit('conversation.updated', { conversationId: 'after-revocation', teamId: A.team.id, assigneeId: null });
+    await wait(100);
+    expect(afterEvents).toHaveLength(0);
+    first.disconnect(); reconnected.disconnect();
   });
 });

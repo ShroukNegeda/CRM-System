@@ -13,6 +13,7 @@ import { pageQuery, paginateArgs, pageResult } from '../../middleware/pagination
 import { can, scopeOf, type Actor } from '../rbac/policy.js';
 import { killUserSessions } from '../auth/auth.routes.js';
 import { setPresence } from '../presence/presence.service.js';
+import { disconnectUserSockets } from '../../realtime/socket.js';
 
 export const orgRouter = Router();
 orgRouter.use(authenticate);
@@ -102,6 +103,8 @@ orgRouter.post('/teams/:id/leader', requirePermission('team.leader.assign'), val
     }
     return tx.team.update({ where: { id: teamId }, data: { leaderId: req.body.userId }, include: teamInclude });
   });
+  if (team.leaderId) disconnectUserSockets(team.leaderId);
+  if (req.body.userId) disconnectUserSockets(req.body.userId);
   await audit({ actorId: actorOf(req).id, action: 'team.leader_set', entityType: 'Team', entityId: teamId, before: { leaderId: team.leaderId }, after: { leaderId: req.body.userId }, req });
   ok(res, result);
 }));
@@ -207,6 +210,7 @@ orgRouter.patch('/users/:id', validate({ params: id, body: z.object({ fullName: 
   if ((req.body.roleId || req.body.departmentId) && !can(a, 'user.update.all')) throw Forbidden('Only administrators can change role or department');
   if (req.body.roleId) await assertCanAssignRole(a, req.body.roleId);
   const u = await prisma.user.update({ where: { id: target.id }, data: req.body, select: userSelect });
+  if (req.body.roleId !== undefined || req.body.departmentId !== undefined) disconnectUserSockets(target.id);
   await audit({ actorId: a.id, action: 'user.update', entityType: 'User', entityId: target.id, before: { roleId: target.roleId, departmentId: target.departmentId }, after: req.body, req });
   ok(res, u);
 }));
@@ -278,6 +282,7 @@ orgRouter.post('/users/:id/move', validate({ params: id, body: z.object({ teamId
     await tx.teamMembershipHistory.create({ data: { userId: target.id, fromTeamId: target.teamId, toTeamId: dest, movedById: a.id } });
     return tx.user.update({ where: { id: target.id }, data: { teamId: dest, isTeamLeader: false }, select: userSelect });
   });
+  disconnectUserSockets(target.id);
   await audit({ actorId: a.id, action: 'user.move', entityType: 'User', entityId: target.id, before: { teamId: target.teamId }, after: { teamId: dest }, req });
   ok(res, u);
 }));
@@ -295,6 +300,7 @@ orgRouter.post('/teams/:id/members', validate({ params: id, body: z.object({ use
     await tx.teamMembershipHistory.create({ data: { userId: target.id, fromTeamId: target.teamId, toTeamId: team.id, movedById: a.id } });
     return tx.user.update({ where: { id: target.id }, data: { teamId: team.id }, select: userSelect });
   });
+  disconnectUserSockets(target.id);
   await audit({ actorId: a.id, action: 'team.member_add', entityType: 'Team', entityId: team.id, after: { userId: target.id }, req });
   ok(res, u);
 }));

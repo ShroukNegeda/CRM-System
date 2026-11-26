@@ -33,6 +33,11 @@ export async function readFile(key: string): Promise<Buffer> {
   if (!full.startsWith(ROOT + path.sep)) throw BadRequest('Invalid key');
   return fs.readFile(full);
 }
+export async function removeFile(key: string): Promise<void> {
+  const full = path.resolve(ROOT, key);
+  if (!full.startsWith(ROOT + path.sep)) throw BadRequest('Invalid key');
+  await fs.unlink(full);
+}
 /** Short-lived signed download token. Always issue ONLY after a permission check. */
 export function signDownload(key: string, ttlSeconds = 300, mime?: string): string {
   return jwt.sign({ k: key, m: mime }, config.JWT_ACCESS_SECRET, { expiresIn: ttlSeconds, audience: 'download' });

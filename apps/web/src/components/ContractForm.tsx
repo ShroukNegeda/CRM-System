@@ -18,7 +18,7 @@ export function ContractForm({ value, onChange }: { value: ContractValues; onCha
       <Field label={t('serviceAmount')}><input type="number" min="0" step="0.01" value={value.serviceAmount} onChange={(e) => set('serviceAmount', e.target.value)} dir="ltr" /></Field>
       <Check label={t('translationRequired')} checked={value.translationRequired} onChange={(v) => set('translationRequired', v)} />
       {value.translationRequired && <Field label={t('translationFee')}><input type="number" min="0" step="0.01" value={value.translationAmount} onChange={(e) => set('translationAmount', e.target.value)} dir="ltr" /></Field>}
-      <Field label={t('paid')}><input type="number" min="0" step="0.01" value={value.paidAmount} onChange={(e) => set('paidAmount', e.target.value)} dir="ltr" /></Field>
+      <div className="row between" style={{ padding: '8px 0' }}><span className="muted">{t('paid')} · {t('confirmedReceiptsOnly')}</span><strong><Money v={value.paidAmount} /></strong></div>
       <div className="card pad" style={{ background: 'var(--surface-2)' }}>
         <div className="row between"><span className="muted">{t('total')}</span><strong><Money v={pv.total} /></strong></div>
         <div className="row between"><span className="muted">{t('remaining')}</span><strong><Money v={pv.remaining} /></strong></div>
@@ -30,4 +30,4 @@ export function ContractForm({ value, onChange }: { value: ContractValues; onCha
   );
 }
 export const emptyContract = (): ContractValues => ({ serviceAmount: '', translationRequired: false, translationAmount: '', paidAmount: '0' });
-export const toPayload = (v: ContractValues) => ({ serviceAmount: Number(v.serviceAmount), translationRequired: v.translationRequired, ...(v.translationRequired ? { translationAmount: Number(v.translationAmount) } : {}), paidAmount: Number(v.paidAmount || 0) });
+export const toPayload = (v: ContractValues) => ({ serviceAmount: Number(v.serviceAmount), translationRequired: v.translationRequired, ...(v.translationRequired ? { translationAmount: Number(v.translationAmount) } : {}) });

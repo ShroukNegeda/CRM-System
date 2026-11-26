@@ -109,22 +109,26 @@ salesRouter.post('/customers/:id([a-z0-9]{20,40})/merge', requirePermission('cus
 const fileInclude = {
   customer: true, contract: { include: { lineItems: { orderBy: { createdAt: 'asc' as const } } } },
   salesOwner: { select: { id: true, fullName: true } }, team: { select: { id: true, name: true } }, campaign: { select: { id: true, name: true } },
+  payments: { where: { status: 'CONFIRMED' as const }, select: { amount: true } },
 } as const;
-function contractDto(c: any) {
+function contractDto(c: any, receipts: Array<{ amount: Prisma.Decimal }> = []) {
   if (!c) return null;
+  const paid = receipts.reduce((sum, p) => sum.plus(p.amount), new Prisma.Decimal(0));
+  const math = computeContract({ service: c.serviceAmount, translation: c.translationAmount, paid });
   return {
     id: c.id, serviceAmount: money(c.serviceAmount), translationRequired: c.translationRequired, translationAmount: money(c.translationAmount),
-    totalAmount: money(c.totalAmount), paidAmount: money(c.paidAmount), remainingAmount: money(c.remainingAmount), currency: c.currency, version: c.version,
+    totalAmount: money(c.totalAmount), paidAmount: money(paid), remainingAmount: money(math.remainingAmount), currency: c.currency, version: c.version,
     commissionBase: money(c.serviceAmount), // translation fees are excluded from commission
     lineItems: (c.lineItems ?? []).map((l: any) => ({ id: l.id, type: l.type, label: l.label, amount: money(l.amount), addedByRole: l.addedByRole })),
   };
 }
 function fileDto(a: Actor, f: any) {
+  const c = contractDto(f.contract, f.payments ?? []);
   return {
-    id: f.id, referenceNumber: f.referenceNumber, serviceType: f.serviceType, status: f.status, classification: f.classification,
+    id: f.id, referenceNumber: f.referenceNumber, serviceType: f.serviceType, status: f.status, classification: c ? computeContract({ service: c.serviceAmount, translation: c.translationAmount, paid: c.paidAmount }).classification : f.classification,
     teamId: f.teamId, team: f.team, salesOwner: f.salesOwner, campaign: f.campaign, conversationId: f.conversationId, openedAt: f.openedAt,
     customer: f.customer ? { id: f.customer.id, fullName: f.customer.fullName, phone: presentPhone(a, f.customer.phoneEnc, f.teamId) } : null,
-    contract: contractDto(f.contract),
+    contract: c,
   };
 }
 async function getFile(a: Actor, id: string, opts: { sales?: boolean } = {}) {
@@ -163,7 +167,7 @@ salesRouter.get('/files/:id', validate({ params: idp }), requirePermission('file
 
 const createFileBody = z.object({
   conversationId: z.string(), serviceType: z.string().min(2).max(120), serviceAmount: amount,
-  translationRequired: z.boolean().default(false), translationAmount: amount.optional(), paidAmount: amount.default(0),
+  translationRequired: z.boolean().default(false), translationAmount: amount.optional(),
   fullName: z.string().min(2).optional(), email: z.string().email().optional(), nationality: z.string().optional(),
 });
 salesRouter.post('/files', requirePermission('file.create'), validate({ body: createFileBody }), h(async (req, res) => {
@@ -172,7 +176,7 @@ salesRouter.post('/files', requirePermission('file.create'), validate({ body: cr
   if (!conv) throw NotFound('Conversation not found');
   if (b.translationRequired && !(b.translationAmount && b.translationAmount > 0)) throw Unprocessable('TRANSLATION_AMOUNT_REQUIRED', 'Enter the translation fee when Translation Required is checked');
   const translation = b.translationRequired ? b.translationAmount! : 0;
-  const m = computeContract({ service: b.serviceAmount, translation, paid: b.paidAmount });
+  const m = computeContract({ service: b.serviceAmount, translation, paid: 0 });
   const currency = await getSetting<string>('default_currency');
   const file = await withTransaction(async (tx) => {
     if (await tx.customerFile.findFirst({ where: { conversationId: conv.id, status: { not: 'CLOSED' } } })) throw Conflict('This conversation already has an open customer file');
@@ -196,7 +200,7 @@ salesRouter.post('/files', requirePermission('file.create'), validate({ body: cr
   created(res, fileDto(a, await getFile(a, file.id, { sales: true })));
 }));
 
-salesRouter.patch('/files/:id/contract', validate({ params: idp, body: z.object({ serviceAmount: amount.optional(), translationRequired: z.boolean().optional(), translationAmount: amount.optional(), paidAmount: amount.optional(), reason: z.string().min(3).max(500).optional() }) }), h(async (req, res) => {
+salesRouter.patch('/files/:id/contract', validate({ params: idp, body: z.object({ serviceAmount: amount.optional(), translationRequired: z.boolean().optional(), translationAmount: amount.optional(), reason: z.string().min(3).max(500).optional() }) }), h(async (req, res) => {
   const a = actorOf(req); const b = req.body;
   const f = await getFile(a, String(req.params.id));
   if (!f.contract) throw NotFound();
@@ -210,15 +214,18 @@ salesRouter.patch('/files/:id/contract', validate({ params: idp, body: z.object(
     if (!can(a, 'contract.price.edit')) throw Forbidden('After submission to operations only an authorised user can change the price');
     if (!b.reason) throw Unprocessable('REASON_REQUIRED', 'A reason is required to change the price after submission');
   }
-  const old = f.contract;
-  const salesTrans = old.lineItems.find((l) => l.type === 'TRANSLATION' && l.addedByRole === 'SALES');
-  const opsTrans = old.lineItems.filter((l) => l.type === 'TRANSLATION' && l.addedByRole !== 'SALES').reduce((s, l) => s.plus(l.amount), new Prisma.Decimal(0));
-  const reqTrans = b.translationRequired ?? !!salesTrans;
-  const newSalesTrans = reqTrans ? new Prisma.Decimal(b.translationAmount ?? salesTrans?.amount ?? 0) : new Prisma.Decimal(0);
-  if (reqTrans && newSalesTrans.lte(0)) throw Unprocessable('TRANSLATION_AMOUNT_REQUIRED', 'Enter the translation fee when Translation Required is checked');
-  const m = computeContract({ service: b.serviceAmount ?? old.serviceAmount, translation: newSalesTrans.plus(opsTrans), paid: b.paidAmount ?? old.paidAmount });
   await withTransaction(async (tx) => {
-    await tx.contract.update({ where: { id: old.id }, data: { serviceAmount: m.serviceAmount, translationRequired: m.translationAmount.gt(0), translationAmount: m.translationAmount, totalAmount: m.totalAmount, paidAmount: m.paidAmount, remainingAmount: m.remainingAmount, version: { increment: 1 } } });
+    await tx.$queryRaw`SELECT "id" FROM "Contract" WHERE "id" = ${f.contract!.id} FOR UPDATE`;
+    const old = await tx.contract.findUniqueOrThrow({ where: { id: f.contract!.id }, include: { lineItems: true } });
+    const salesTrans = old.lineItems.find((l) => l.type === 'TRANSLATION' && l.addedByRole === 'SALES');
+    const opsTrans = old.lineItems.filter((l) => l.type === 'TRANSLATION' && l.addedByRole !== 'SALES').reduce((s, l) => s.plus(l.amount), new Prisma.Decimal(0));
+    const reqTrans = b.translationRequired ?? !!salesTrans;
+    const newSalesTrans = reqTrans ? new Prisma.Decimal(b.translationAmount ?? salesTrans?.amount ?? 0) : new Prisma.Decimal(0);
+    if (reqTrans && newSalesTrans.lte(0)) throw Unprocessable('TRANSLATION_AMOUNT_REQUIRED', 'Enter the translation fee when Translation Required is checked');
+    const paidAgg = await tx.payment.aggregate({ where: { fileId: f.id, status: 'CONFIRMED' }, _sum: { amount: true } });
+    const paid = paidAgg._sum.amount ?? new Prisma.Decimal(0);
+    const m = computeContract({ service: b.serviceAmount ?? old.serviceAmount, translation: newSalesTrans.plus(opsTrans), paid });
+    await tx.contract.update({ where: { id: old.id }, data: { serviceAmount: m.serviceAmount, translationRequired: m.translationAmount.gt(0), translationAmount: m.translationAmount, totalAmount: m.totalAmount, paidAmount: paid, remainingAmount: m.remainingAmount, version: { increment: 1 } } });
     await tx.contractLineItem.updateMany({ where: { contractId: old.id, type: 'SERVICE' }, data: { amount: m.serviceAmount } });
     if (salesTrans && !reqTrans) await tx.contractLineItem.delete({ where: { id: salesTrans.id } });
     else if (salesTrans) await tx.contractLineItem.update({ where: { id: salesTrans.id }, data: { amount: newSalesTrans } });
@@ -226,7 +233,7 @@ salesRouter.patch('/files/:id/contract', validate({ params: idp, body: z.object(
     await tx.customerFile.update({ where: { id: f.id }, data: { classification: m.classification } });
     if (!m.totalAmount.equals(old.totalAmount)) await tx.contractPriceChange.create({ data: { contractId: old.id, changedById: a.id, oldTotal: old.totalAmount, newTotal: m.totalAmount, reason: b.reason } });
     await event(tx, f.id, 'contract.updated', a.id, { from: money(old.totalAmount), to: money(m.totalAmount), meta: { reason: b.reason } });
-    await audit({ actorId: a.id, action: 'contract.update', entityType: 'Contract', entityId: old.id, before: contractDto(old), after: { ...b, total: m.totalAmount.toFixed(2) }, req }, tx);
+    await audit({ actorId: a.id, action: 'contract.update', entityType: 'Contract', entityId: old.id, before: contractDto(old, f.payments), after: { ...b, total: m.totalAmount.toFixed(2) }, req }, tx);
   });
   ok(res, fileDto(a, await getFile(a, f.id)));
 }));
@@ -237,11 +244,14 @@ salesRouter.post('/files/:id/contract/line-items', requirePermission('contract.l
   const f = await getFile(a, String(req.params.id));
   if (!f.contract) throw NotFound();
   if (SALES_EDITABLE.has(f.status) || ['DELIVERED', 'CLOSED'].includes(f.status)) throw Unprocessable('INVALID_STATUS', 'Translation can only be added while the file is with operations');
-  const old = f.contract;
-  const m = computeContract({ service: old.serviceAmount, translation: new Prisma.Decimal(old.translationAmount).plus(req.body.amount), paid: old.paidAmount });
   await withTransaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Contract" WHERE "id" = ${f.contract!.id} FOR UPDATE`;
+    const old = await tx.contract.findUniqueOrThrow({ where: { id: f.contract!.id } });
+    const paidAgg = await tx.payment.aggregate({ where: { fileId: f.id, status: 'CONFIRMED' }, _sum: { amount: true } });
+    const paid = paidAgg._sum.amount ?? new Prisma.Decimal(0);
+    const m = computeContract({ service: old.serviceAmount, translation: new Prisma.Decimal(old.translationAmount).plus(req.body.amount), paid });
     await tx.contractLineItem.create({ data: { contractId: old.id, type: 'TRANSLATION', label: req.body.label, amount: req.body.amount, addedById: a.id, addedByRole: 'OPERATIONS' } });
-    await tx.contract.update({ where: { id: old.id }, data: { translationRequired: true, translationAmount: m.translationAmount, totalAmount: m.totalAmount, remainingAmount: m.remainingAmount, version: { increment: 1 } } });
+    await tx.contract.update({ where: { id: old.id }, data: { translationRequired: true, translationAmount: m.translationAmount, totalAmount: m.totalAmount, paidAmount: paid, remainingAmount: m.remainingAmount, version: { increment: 1 } } });
     await tx.customerFile.update({ where: { id: f.id }, data: { classification: m.classification } });
     await tx.contractPriceChange.create({ data: { contractId: old.id, changedById: a.id, oldTotal: old.totalAmount, newTotal: m.totalAmount, reason: 'Translation fee added by operations' } });
     await event(tx, f.id, 'contract.translation_added', a.id, { to: money(req.body.amount) });
@@ -268,11 +278,13 @@ salesRouter.post('/files/:id/payment-request', requirePermission('payment.reques
   const a = actorOf(req);
   const f = await getFile(a, String(req.params.id), { sales: true });
   if (!f.conversationId || !f.contract) throw Unprocessable('NO_CONVERSATION', 'File has no conversation');
-  if (new Prisma.Decimal(f.contract.remainingAmount).lte(0) && f.classification === 'FULLY_PAID' && f.status !== 'DRAFT') throw Unprocessable('NOTHING_DUE', 'Nothing is due on this file');
+  const receipts = await prisma.payment.aggregate({ where: { fileId: f.id, status: 'CONFIRMED' }, _sum: { amount: true } });
+  const due = f.contract.totalAmount.minus(receipts._sum.amount ?? new Prisma.Decimal(0));
+  if (!due.gt(0)) throw Unprocessable('NOTHING_DUE', 'Nothing is due on this file');
   const text = await getSetting<string>('payment_message');
   const message = await sendOutbound(f.conversationId, { kind: 'text', text }, a.id);
   const pr = await withTransaction(async (tx) => {
-    const r = await tx.paymentRequest.create({ data: { fileId: f.id, amountRequested: f.contract!.remainingAmount.gt(0) ? f.contract!.remainingAmount : f.contract!.totalAmount, messageSentAt: message.deliveryStatus === 'FAILED' ? null : new Date(), messageSentById: a.id } });
+    const r = await tx.paymentRequest.create({ data: { fileId: f.id, amountRequested: due, purpose: 'Contract payment', method: 'BANK_TRANSFER', requestedById: a.id, messageSentAt: message.deliveryStatus === 'FAILED' ? null : new Date(), messageSentById: a.id } });
     if (f.status === 'DRAFT') await tx.customerFile.update({ where: { id: f.id }, data: { status: 'AWAITING_PAYMENT' } });
     await event(tx, f.id, 'payment.request_sent', a.id, { meta: { paymentRequestId: r.id, delivered: message.deliveryStatus !== 'FAILED' } });
     return r;
@@ -327,12 +339,17 @@ async function getFileForDocs(a: Actor, id: string, write: boolean) {
   if (write && !(can(a, 'file.create') || can(a, 'operations.manage'))) throw Forbidden('Missing permission to upload documents');
   return getFile(a, id);
 }
+// Check permission and file scope before Multer allocates the upload buffer.
+const authorizeDocumentUpload = h(async (req, _res, next) => {
+  await getFileForDocs(actorOf(req), String(req.params.id), true);
+  next();
+});
 salesRouter.get('/files/:id/documents', validate({ params: idp }), requirePermission('file.read.own', 'file.read.team', 'file.read.all', 'file.read.ops'), h(async (req, res) => {
   const a = actorOf(req); const f = await getFileForDocs(a, String(req.params.id), false);
   const rows = await prisma.documentRequirement.findMany({ where: { fileId: f.id }, orderBy: { updatedAt: 'desc' } });
   ok(res, rows.map((d) => ({ id: d.id, name: d.name, status: d.status, note: d.note, updatedAt: d.updatedAt, url: d.storageKey ? `/api/media/${signDownload(d.storageKey, 300, (d.note?.match(/^mime:([^|]+)\|/)?.[1]) ?? 'application/octet-stream')}` : null })));
 }));
-salesRouter.post('/files/:id/documents', validate({ params: idp }), docUpload.single('file'), h(async (req, res) => {
+salesRouter.post('/files/:id/documents', validate({ params: idp }), authorizeDocumentUpload, docUpload.single('file'), h(async (req, res) => {
   const a = actorOf(req); const f = await getFileForDocs(a, String(req.params.id), true);
   if (!req.file) throw BadRequest('file is required');
   const name = String(req.body?.name ?? req.file.originalname).slice(0, 150);

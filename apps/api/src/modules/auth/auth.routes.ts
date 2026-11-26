@@ -158,7 +158,7 @@ authRouter.post('/reset-password', authLimiter, validate({ body: z.object({ toke
   if (!t || t.usedAt || t.expiresAt < new Date()) throw BadRequest('Reset link is invalid or expired');
   await prisma.$transaction([
     prisma.user.update({ where: { id: t.userId }, data: { passwordHash: await hashPassword(req.body.password), failedLogins: 0, lockedUntil: null } }),
-    prisma.passwordResetToken.update({ where: { id: t.id }, data: { usedAt: new Date() } }),
+    prisma.passwordResetToken.updateMany({ where: { userId: t.userId, usedAt: null }, data: { usedAt: new Date() } }),
     prisma.refreshToken.updateMany({ where: { userId: t.userId, revokedAt: null }, data: { revokedAt: new Date() } }),
   ]);
   await audit({ actorId: t.userId, action: 'auth.password_reset', entityType: 'User', entityId: t.userId, req });

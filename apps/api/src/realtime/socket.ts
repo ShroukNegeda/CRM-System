@@ -68,6 +68,22 @@ function toRooms(teamId: string | null, assigneeId: string | null) {
   if (assigneeId) rooms.push(`user:${assigneeId}`);
   return rooms;
 }
+function emitPresenceChanged(p: { userId: string; teamId: string | null; status: string }) {
+  if (!io) return;
+  // Presence has its own RBAC scope. Do not broadcast it through the conversation
+  // rooms, whose membership is based on conversation.read permissions.
+  const recipients = new Set<string>();
+  for (const socket of io.sockets.sockets.values()) {
+    const actor = (socket.data as any).actor;
+    if (!actor) continue;
+    if (actor.permissions.has('presence.read.all') ||
+        (p.teamId !== null && actor.teamId === p.teamId && actor.permissions.has('presence.read.team'))) {
+      recipients.add(actor.id);
+    }
+  }
+  if (recipients.size) io.to([...recipients].map((id) => `user:${id}`))
+    .emit('presence.changed', { userId: p.userId, status: p.status });
+}
 function wireBus() {
   bus.on('message.created', (p) => io?.to(toRooms(p.teamId, p.assigneeId)).emit('message.created', { conversationId: p.conversationId, messageId: p.messageId, direction: p.direction }));
   bus.on('message.status', (p) => io?.to(toRooms(p.teamId, p.assigneeId)).emit('message.status', { conversationId: p.conversationId, messageId: p.messageId, status: p.status }));
@@ -79,7 +95,16 @@ function wireBus() {
   });
   bus.on('help.requested', (p) => io?.to(toRooms(p.teamId, p.leaderId)).emit('help.requested', { conversationId: p.conversationId }));
   bus.on('notification.created', (p) => io?.to(`user:${p.userId}`).emit('notification.created', { id: p.notificationId }));
-  bus.on('presence.changed', (p) => io?.to(toRooms(p.teamId, null)).emit('presence.changed', { userId: p.userId, status: p.status }));
+  bus.on('presence.changed', emitPresenceChanged);
 }
 export function disconnectUserSockets(userId: string) { io?.in(`user:${userId}`).disconnectSockets(true); }
+/** Drop cached socket authorization after a role's permissions change. */
+export function disconnectRoleSockets(roleId: string) {
+  const userIds = new Set<string>();
+  for (const socket of io?.sockets.sockets.values() ?? []) {
+    const actor = (socket.data as any).actor;
+    if (actor?.roleId === roleId) userIds.add(actor.id);
+  }
+  for (const userId of userIds) disconnectUserSockets(userId);
+}
 export const getIo = () => io;

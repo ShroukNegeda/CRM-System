@@ -20,16 +20,14 @@ jobs:
           --health-cmd "pg_isready -U crm"
           --health-interval 5s
           --health-retries 10
-
-
-env:
-  DATABASE_URL: postgresql://crm:crm@localhost:5432/crm_test
-  NODE_ENV: test
-  JWT_ACCESS_SECRET: test-access-secret-for-ci-only-123456789
-  JWT_REFRESH_SECRET: test-refresh-secret-for-ci-only-123456789
-  ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-  PHONE_HASH_PEPPER: test-phone-hash-pepper
-
+    env:
+      DATABASE_URL: postgresql://crm:crm@localhost:5432/crm_test
+      TEST_DATABASE_URL: postgresql://crm:crm@localhost:5432/crm_test
+      NODE_ENV: test
+      JWT_ACCESS_SECRET: test-access-secret-for-ci-only-123456789
+      JWT_REFRESH_SECRET: test-refresh-secret-for-ci-only-123456789
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      PHONE_HASH_PEPPER: test-phone-hash-pepper
 
     steps:
       - uses: actions/checkout@v4

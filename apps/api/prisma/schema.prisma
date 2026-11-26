@@ -112,6 +112,9 @@ enum PaymentRequestStatus {
   CONFIRMED
   REJECTED
   OVERDUE
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
 }
 enum PaymentStatus {
   PENDING_VERIFICATION
@@ -320,6 +323,8 @@ model User {
   presenceLogs  PresenceLog[]
   assignedConversations Conversation[] @relation("ConversationAssignee")
   notifications Notification[]
+  paymentRequestsCreated PaymentRequest[] @relation("PaymentRequestCreator")
+  treasuryAccountsCreated TreasuryAccount[] @relation("TreasuryAccountCreator")
   tasks         FollowUpTask[] @relation("TaskAssignee")
   ownedFiles    CustomerFile[] @relation("FileSalesOwner")
   ownedLeads    Lead[]         @relation("LeadOwner")
@@ -404,6 +409,7 @@ model ChannelAccount {
   accessTokenEncrypted String?
   appSecretEncrypted   String?
   verifyToken          String?
+  webhookSubscriptionConfirmedAt DateTime?
   teamId               String
   status               ChannelStatus @default(ACTIVE)
   lastError            String?
@@ -531,9 +537,10 @@ model WebhookEvent {
   status      String    @default("RECEIVED")
   error       String?
   attempts    Int       @default(0)
+  processingAt DateTime?
   receivedAt  DateTime  @default(now())
   processedAt DateTime?
-  @@index([status])
+  @@index([status, receivedAt])
 }
 
 // ---------------- SALES ----------------
@@ -732,10 +739,17 @@ model PaymentRequest {
   fileId        String
   status        PaymentRequestStatus @default(OPEN)
   amountRequested Decimal?           @db.Decimal(14, 2)
+  purpose       String               @default("Contract payment")
+  method        String?
+  notes         String?
+  requestedById String?
+  rejectionReason String?
+  version       Int                  @default(1)
   messageSentAt DateTime?
   messageSentById String?
   createdAt     DateTime             @default(now())
   file          CustomerFile         @relation(fields: [fileId], references: [id])
+  requestedBy   User?                @relation("PaymentRequestCreator", fields: [requestedById], references: [id], onDelete: SetNull)
   payments      Payment[]
   @@index([fileId])
 }
@@ -746,6 +760,10 @@ model Payment {
   requestId       String?
   amount          Decimal       @db.Decimal(14, 2)
   method          String?
+  paymentDate     DateTime?
+  treasuryAccountId String?
+  transactionReference String?
+  notes           String?
   status          PaymentStatus @default(PENDING_VERIFICATION)
   reportedAt      DateTime      @default(now())
   confirmedAt     DateTime?
@@ -753,16 +771,41 @@ model Payment {
   rejectionReason String?
   file            CustomerFile  @relation(fields: [fileId], references: [id])
   request         PaymentRequest? @relation(fields: [requestId], references: [id])
+  treasuryAccount TreasuryAccount? @relation(fields: [treasuryAccountId], references: [id], onDelete: Restrict)
   proofs          PaymentProof[]
   review          TreasuryReview?
+  @@unique([treasuryAccountId, transactionReference])
   @@index([fileId])
   @@index([status])
+  @@index([paymentDate])
+  @@index([treasuryAccountId])
+}
+
+/// Accounts are provisioned through an explicitly approved treasury setup process.
+/// Balances are derived from confirmed incoming Payment records; there is no opening balance.
+model TreasuryAccount {
+  id          String    @id @default(cuid())
+  name        String
+  code        String?
+  description String?
+  currency    String    @default("EGP")
+  isActive    Boolean   @default(true)
+  createdById String?
+  createdAt   DateTime  @default(now())
+  createdBy   User?     @relation("TreasuryAccountCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  payments    Payment[]
+  @@unique([name, currency])
+  @@unique([code])
+  @@index([currency, isActive])
 }
 
 model PaymentProof {
   id               String    @id @default(cuid())
   paymentId        String
   storageKey       String
+  mimeType         String?
+  originalName     String?
+  size             Int?
   receivedAt       DateTime  @default(now())
   sentForCheckAt   DateTime?
   sentForCheckById String?

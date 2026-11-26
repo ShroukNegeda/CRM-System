@@ -23,11 +23,14 @@ export async function ingestMessage(ev: InboundMessage) {
     if (!displayName && ev.channel === 'MESSENGER') {
       try { displayName = await providerFor('MESSENGER').getProfileName?.(credsOf(acc), ev.contactId); } catch (err) { logger.warn({ err }, 'profile lookup failed'); }
     }
+    const contactPhoneEnc = ev.phone ? encryptPhone(ev.phone) : null;
+    const contactPhoneHash = ev.phone ? phoneHash(ev.phone) : null;
+    const matchedCustomer = contactPhoneHash ? await prisma.customer.findFirst({ where: { teamId: acc.teamId, phoneHash: contactPhoneHash }, select: { id: true } }) : null;
     try {
       conv = await prisma.conversation.create({
         data: {
-          channelAccountId: acc.id, teamId: acc.teamId, externalContactId: ev.contactId, contactName: displayName,
-          ...(ev.phone ? { contactPhoneEnc: encryptPhone(ev.phone), contactPhoneHash: phoneHash(ev.phone) } : {}),
+          channelAccountId: acc.id, teamId: acc.teamId, externalContactId: ev.contactId, contactName: displayName, customerId: matchedCustomer?.id,
+          contactPhoneEnc, contactPhoneHash,
         },
       });
       isNew = true;
@@ -37,6 +40,24 @@ export async function ingestMessage(ev: InboundMessage) {
     }
   } else if (ev.contactName && !conv.contactName) {
     conv = await prisma.conversation.update({ where: { id: conv.id }, data: { contactName: ev.contactName } });
+  }
+  if (!conv.customerId && conv.contactPhoneHash) {
+    const matchedCustomer = await prisma.customer.findFirst({ where: { teamId: conv.teamId, phoneHash: conv.contactPhoneHash }, select: { id: true } });
+    if (matchedCustomer) conv = await prisma.conversation.update({ where: { id: conv.id }, data: { customerId: matchedCustomer.id } });
+  }
+
+  // Repair a conversation whose prior processing stopped between conversation
+  // creation and Lead creation. The unique conversationId makes this safe when
+  // Meta redelivers the same event or multiple workers race.
+  if (!conv.leadId) {
+    let campaignId: string | null = null;
+    if (ev.referral?.campaignId) campaignId = (await prisma.adCampaign.findUnique({ where: { id: ev.referral.campaignId } }))?.id ?? null;
+    const lead = await prisma.lead.upsert({
+      where: { conversationId: conv.id },
+      update: {},
+      create: { conversationId: conv.id, teamId: acc.teamId, channelAccountId: acc.id, campaignId, adId: ev.referral?.adId },
+    });
+    conv = await prisma.conversation.update({ where: { id: conv.id }, data: { leadId: lead.id } });
   }
 
   // Idempotent message insert (unique conversationId + externalMessageId).
@@ -66,10 +87,6 @@ export async function ingestMessage(ev: InboundMessage) {
   });
 
   if (isNew) {
-    let campaignId: string | null = null;
-    if (ev.referral?.campaignId) campaignId = (await prisma.adCampaign.findUnique({ where: { id: ev.referral.campaignId } }))?.id ?? null;
-    const lead = await prisma.lead.create({ data: { conversationId: conv.id, teamId: acc.teamId, channelAccountId: acc.id, campaignId, adId: ev.referral?.adId } });
-    await prisma.conversation.update({ where: { id: conv.id }, data: { leadId: lead.id } });
     await autoAssign(conv.id);
   } else if (!conv.assigneeId) {
     await autoAssign(conv.id);

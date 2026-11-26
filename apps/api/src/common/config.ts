@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { assertSuperAdminPassword, DEFAULT_SUPER_ADMIN_PASSWORD } from './security-config.js';
 
 dotenv.config({ path: process.env.NODE_ENV === 'test' ? '.env.test' : '.env' });
 
@@ -18,12 +19,15 @@ const schema = z.object({
   APP_NAME: z.string().default('Afandy - Travel'),
   MAIL_FROM: z.string().default('crm@example.com'),
   SUPER_ADMIN_EMAIL: z.string().email().default('admin@example.com'),
-  SUPER_ADMIN_PASSWORD: z.string().min(8).default('ChangeMe123!'),
+  SUPER_ADMIN_PASSWORD: z.string().min(8).optional(),
   // Meta
   META_MODE: z.enum(['mock', 'live']).default('mock'),
+  META_APP_ID: z.string().default(''),
   META_APP_SECRET: z.string().default(''),
   META_VERIFY_TOKEN: z.string().default(''),
-  META_GRAPH_VERSION: z.string().default('v21.0'),
+  WHATSAPP_VERIFY_TOKEN: z.string().default(''),
+  META_WEBHOOK_URL: z.union([z.literal(''), z.string().url()]).default(''),
+  META_GRAPH_VERSION: z.string().default('v27.0'),
   // Security / tuning
   BCRYPT_ROUNDS: z.coerce.number().default(12),
   RATE_LIMIT_ENABLED: z.coerce.boolean().default(true),
@@ -37,11 +41,22 @@ if (!parsed.success) {
 }
 export const config = {
   ...parsed.data,
+  SUPER_ADMIN_PASSWORD: parsed.data.SUPER_ADMIN_PASSWORD ?? DEFAULT_SUPER_ADMIN_PASSWORD,
   isProd: parsed.data.NODE_ENV === 'production',
   isTest: parsed.data.NODE_ENV === 'test',
   corsOrigins: parsed.data.CORS_ORIGINS.split(',').map((s) => s.trim()),
 };
+try {
+  assertSuperAdminPassword(parsed.data.NODE_ENV, parsed.data.SUPER_ADMIN_PASSWORD);
+} catch (err) {
+  console.error(`❌ Refusing to start: ${(err as Error).message}`);
+  process.exit(1);
+}
 if (config.isProd && config.JWT_ACCESS_SECRET.startsWith('change-me')) {
   console.error('❌ Refusing to start in production with default secrets');
+  process.exit(1);
+}
+if (config.isProd && (config.META_MODE !== 'live' || !config.META_APP_ID || !config.META_APP_SECRET || !config.META_VERIFY_TOKEN || !config.WHATSAPP_VERIFY_TOKEN || !config.META_WEBHOOK_URL.startsWith('https://'))) {
+  console.error('❌ Refusing to start in production without live Meta credentials, WhatsApp verification token, and a public HTTPS webhook URL');
   process.exit(1);
 }

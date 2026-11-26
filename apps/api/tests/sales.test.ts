@@ -13,30 +13,16 @@ async function scene() {
   return { A, conv, agent, h };
 }
 const createFile = (h: any, conversationId: string, body: Record<string, unknown> = {}) =>
-  api().post('/api/files').set(h).send({ conversationId, serviceType: 'Schengen visa', serviceAmount: 10000, paidAmount: 0, ...body });
+  api().post('/api/files').set(h).send({ conversationId, serviceType: 'Schengen visa', serviceAmount: 10000, ...body });
 
-describe('contract — the three payment cases', () => {
-  it('paid = total → FULLY_PAID, remaining 0', async () => {
+describe('contract payment totals are controlled by confirmed receipts', () => {
+  it('ignores client-supplied paid amounts; only confirmed receipts count', async () => {
     const { conv, h } = await scene();
     const r = await createFile(h, conv.id, { paidAmount: 10000 });
     expect(r.status).toBe(201);
-    expect(r.body.data.classification).toBe('FULLY_PAID'); expect(r.body.data.contract.remainingAmount).toBe('0.00');
-  });
-  it('paid = 0 → PAY_AFTER_APPROVAL, remaining = total (automatic)', async () => {
-    const { conv, h } = await scene();
-    const r = await createFile(h, conv.id, { paidAmount: 0 });
-    expect(r.body.data.classification).toBe('PAY_AFTER_APPROVAL'); expect(r.body.data.contract.remainingAmount).toBe('10000.00');
-  });
-  it('0 < paid < total → PARTIALLY_PAID, shows the remaining', async () => {
-    const { conv, h } = await scene();
-    const r = await createFile(h, conv.id, { paidAmount: 4000 });
-    expect(r.body.data.classification).toBe('PARTIALLY_PAID'); expect(r.body.data.contract.remainingAmount).toBe('6000.00');
-  });
-  it('paid above the total is rejected; the client can never send total/remaining', async () => {
-    const { conv, h } = await scene();
-    expect((await createFile(h, conv.id, { paidAmount: 10001 })).status).toBe(422);
-    const r = await createFile(h, conv.id, { paidAmount: 0, remainingAmount: 1, totalAmount: 1 });
-    expect(r.body.data.contract.totalAmount).toBe('10000.00'); // extra fields ignored, server computes
+    expect(r.body.data.classification).toBe('PAY_AFTER_APPROVAL');
+    expect(r.body.data.contract.paidAmount).toBe('0.00'); expect(r.body.data.contract.remainingAmount).toBe('10000.00');
+    expect(r.body.data.contract.totalAmount).toBe('10000.00'); // totals and receipts are server-controlled
   });
 });
 
@@ -59,7 +45,7 @@ describe('contract — translation checkbox and commission base', () => {
     const f = (await createFile(h, conv.id)).body.data;
     const r = await api().patch(`/api/files/${f.id}/contract`).set(h).send({ serviceAmount: 12000, translationRequired: true, translationAmount: 500, paidAmount: 2000 });
     expect(r.status).toBe(200);
-    expect(r.body.data.contract.totalAmount).toBe('12500.00'); expect(r.body.data.contract.remainingAmount).toBe('10500.00'); expect(r.body.data.classification).toBe('PARTIALLY_PAID');
+    expect(r.body.data.contract.totalAmount).toBe('12500.00'); expect(r.body.data.contract.remainingAmount).toBe('12500.00'); expect(r.body.data.classification).toBe('PAY_AFTER_APPROVAL');
     expect(await prisma.contractPriceChange.count()).toBe(1); expect(await prisma.auditLog.count({ where: { action: 'contract.update' } })).toBe(1);
   });
   it('after submission to operations the agent can no longer change the price', async () => {
@@ -75,6 +61,10 @@ describe('operations can add translation but never edit the sales price', () => 
     const s = await scene();
     const f = (await createFile(s.h, s.conv.id, { paidAmount: 10000 })).body.data;
     const ops = await mkUser('Operations Agent'); const opsAuth = await as(ops);
+    const account = await prisma.treasuryAccount.create({ data: { name: 'Test Cashbox' } });
+    await prisma.payment.create({ data: { fileId: f.id, amount: 10000, method: 'CASH', treasuryAccountId: account.id, status: 'CONFIRMED', confirmedAt: new Date(), confirmedById: ops.id } });
+    await prisma.contract.update({ where: { fileId: f.id }, data: { paidAmount: 10000, remainingAmount: 0 } });
+    await prisma.customerFile.update({ where: { id: f.id }, data: { classification: 'FULLY_PAID' } });
     await prisma.customerFile.update({ where: { id: f.id }, data: { status: 'IN_PROGRESS', operationsAssigneeId: ops.id } });
     return { ...s, f, ops, opsAuth };
   }

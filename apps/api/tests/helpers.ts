@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { config } from '../src/common/config.js';
 import { prisma } from '../src/common/prisma.js';
 import { drainQueue } from '../src/common/queue.js';
 import { clearSettingsCache } from '../src/common/settings.js';
@@ -14,7 +15,24 @@ export const app = createApp();
 export const api = () => request(app);
 export const PASSWORD = 'Passw0rd123';
 
+function assertIsolatedTestDatabase() {
+  const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+  if (!config.isTest || !testDatabaseUrl || config.DATABASE_URL !== testDatabaseUrl) {
+    throw new Error('Refusing resetDb(): configure TEST_DATABASE_URL to exactly match DATABASE_URL in test mode.');
+  }
+  let databaseName = '';
+  try { databaseName = decodeURIComponent(new URL(testDatabaseUrl).pathname.replace(/^\//, '')); } catch {
+    throw new Error('Refusing resetDb(): TEST_DATABASE_URL is not a valid database URL.');
+  }
+  if (!/(?:^|[_-])test$/i.test(databaseName)) {
+    throw new Error('Refusing resetDb(): the isolated test database name must end in _test or -test.');
+  }
+}
+
 export async function resetDb() {
+  // This helper truncates every public table; fail closed unless an explicitly
+  // named, separately configured test database is selected.
+  assertIsolatedTestDatabase();
   const rows = await prisma.$queryRaw<{ tablename: string }[]>`SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT LIKE '\_prisma%'`;
   await prisma.$executeRawUnsafe(`TRUNCATE ${rows.map((r) => `"${r.tablename}"`).join(',')} RESTART IDENTITY CASCADE`);
   clearSettingsCache(); MockProvider.sent.length = 0; MockProvider.failNext = null; outbox.length = 0;
@@ -59,7 +77,8 @@ export const superToken = () => tokenFor(process.env.SUPER_ADMIN_EMAIL ?? 'admin
 export const sign = (body: string) => 'sha256=' + crypto.createHmac('sha256', process.env.META_APP_SECRET ?? 'test-meta-app-secret').update(body).digest('hex');
 export async function postWebhook(provider: 'whatsapp' | 'messenger', payload: unknown, opts: { badSig?: boolean } = {}) {
   const raw = JSON.stringify(payload);
-  const r = await api().post(`/webhooks/${provider}`).set('Content-Type', 'application/json').set('X-Hub-Signature-256', opts.badSig ? 'sha256=deadbeef' : sign(raw)).send(raw);
+  const path = provider === 'whatsapp' ? '/api/webhooks/meta/whatsapp' : `/webhooks/${provider}`;
+  const r = await api().post(path).set('Content-Type', 'application/json').set('X-Hub-Signature-256', opts.badSig ? 'sha256=deadbeef' : sign(raw)).send(raw);
   await drainQueue();
   return r;
 }

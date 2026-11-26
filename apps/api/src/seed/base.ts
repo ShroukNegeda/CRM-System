@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { config } from '../common/config.js';
+import { assertSuperAdminPassword } from '../common/security-config.js';
 import { prisma } from '../common/prisma.js';
 import { SETTING_DEFAULTS } from '../common/settings.js';
 import { ALL_KEYS, DEFAULT_ROLES, PERMISSIONS, ROLE_DEPARTMENT } from '../modules/rbac/permissions.js';
@@ -11,6 +12,7 @@ const DEPARTMENTS = [
 
 /** Idempotent. Safe to run on every deploy: never overwrites edited roles of existing deployments' custom setup except adding missing system data. */
 export async function seedBase(opts: { rounds?: number } = {}) {
+  assertSuperAdminPassword(config.NODE_ENV, config.SUPER_ADMIN_PASSWORD);
   for (const [type, name] of DEPARTMENTS) await prisma.department.upsert({ where: { type }, update: {}, create: { type, name } });
   for (const key of ALL_KEYS) await prisma.permission.upsert({ where: { key }, update: { description: PERMISSIONS[key] }, create: { key, description: PERMISSIONS[key] } });
   const perms = await prisma.permission.findMany();

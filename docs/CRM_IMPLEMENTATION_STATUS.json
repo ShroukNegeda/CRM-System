@@ -1,0 +1,336 @@
+{
+  "project": "CRM-System",
+  "auditDate": "2026-11-21",
+  "branch": "main",
+  "overallCompletionEstimate": 61,
+  "method": "Unweighted average of evidence-based phase estimates; not a release-readiness score.",
+  "database": {
+    "configuredTarget": "PostgreSQL crm at localhost:5433",
+    "migrationStatus": "Treasury migration applied; Meta durable-processing migration pending",
+    "readOnlyStatusCommand": "npx prisma migrate status",
+    "noMigrationApplied": true
+  },
+  "phases": [
+    {
+      "number": 1,
+      "name": "Project Foundation",
+      "status": "PARTIAL",
+      "completionEstimate": 70,
+      "requirements": [
+        { "name": "React/API npm workspaces", "status": "COMPLETE", "evidence": ["package.json", "apps/api/package.json", "apps/web/package.json"], "notes": "No shared package exists although root build references packages/shared." },
+        { "name": "TypeScript, env validation, Prisma/PostgreSQL", "status": "COMPLETE", "evidence": ["apps/api/tsconfig.json", "apps/web/tsconfig.json", "apps/api/src/common/config.ts", "apps/api/prisma/schema.prisma"], "notes": "API typecheck passed." },
+        { "name": "Docker services and health routes", "status": "PARTIAL", "evidence": ["docker/docker-compose.yml", "apps/api/src/app.ts"], "notes": "Local PostgreSQL/Redis/Mailpit only; Redis endpoint reports not configured." },
+        { "name": "CI, hooks and root build", "status": "PARTIAL", "evidence": [".github/workflows/ci.yml", "package.json"], "notes": "CI YAML indentation is malformed; no git hooks; root build references missing workspace." }
+      ],
+      "blockers": ["CI workflow structure is malformed", "Root build includes nonexistent packages/shared"],
+      "nextActions": ["Repair CI YAML in a code task", "Resolve stale shared-workspace build command", "Decide whether to add git hooks"]
+    },
+    {
+      "number": 2,
+      "name": "Database Design",
+      "status": "PARTIAL",
+      "completionEstimate": 85,
+      "requirements": [
+        { "name": "Core and future-phase Prisma models", "status": "COMPLETE", "evidence": ["apps/api/prisma/schema.prisma"], "notes": "Future Operations/Translation/Finance/Ads models are schema only." },
+        { "name": "Money precision and core relations", "status": "COMPLETE", "evidence": ["apps/api/prisma/schema.prisma", "apps/api/src/modules/sales/contract-math.ts"], "notes": "Money uses Decimal; Contract.fileId is unique; Customer has many files." },
+        { "name": "Treasury migration", "status": "COMPLETE", "evidence": ["apps/api/prisma/migrations/20261119000000_treasury_payments/migration.sql"], "notes": "Read-only Prisma migration status reports applied." },
+        { "name": "Meta durable processing migration", "status": "PARTIAL", "evidence": ["apps/api/prisma/migrations/20261120000000_meta_webhook_durable_processing/migration.sql", "apps/api/prisma/schema.prisma"], "notes": "Schema valid, migration exists but is pending on configured development DB." },
+        { "name": "Concurrent open file invariant", "status": "PARTIAL", "evidence": ["apps/api/src/modules/sales/sales.routes.ts", "apps/api/prisma/schema.prisma"], "notes": "Application checks open file but no database uniqueness/row lock protects concurrent creation." }
+      ],
+      "blockers": ["Meta runtime requires pending migration; do not apply without approval"],
+      "nextActions": ["Review backup and isolated DB plan before any migration", "Add DB-safe invariant for one open file per conversation if required"]
+    },
+    {
+      "number": 3,
+      "name": "Backend Foundation",
+      "status": "PARTIAL",
+      "completionEstimate": 75,
+      "requirements": [
+        { "name": "Express middleware, validation, errors and envelopes", "status": "COMPLETE", "evidence": ["apps/api/src/app.ts", "apps/api/src/middleware/http.ts", "apps/api/src/common/response.ts", "apps/api/src/common/errors.ts"], "notes": "API typecheck passed." },
+        { "name": "Audit, settings, transaction helpers and pagination", "status": "COMPLETE", "evidence": ["apps/api/src/common/audit.ts", "apps/api/src/common/settings.ts", "apps/api/src/common/prisma.ts", "apps/api/src/middleware/pagination.ts"], "notes": "Coverage of every sensitive action is incomplete." },
+        { "name": "Storage and sockets", "status": "PARTIAL", "evidence": ["apps/api/src/common/storage.ts", "apps/api/src/realtime/socket.ts"], "notes": "Local filesystem and process-local Socket.IO; production storage/adapter unverified." },
+        { "name": "Background job transport", "status": "PARTIAL", "evidence": ["apps/api/src/common/queue.ts", "apps/api/src/app.ts"], "notes": "In-process queue; Redis is unused." },
+        { "name": "OpenAPI/shared types", "status": "MISSING", "evidence": ["docs/API.md", "package.json"], "notes": "API doc is manually generated reference; no OpenAPI UI or shared package." }
+      ],
+      "blockers": ["No durable distributed queue or shared socket adapter for multi-instance production"],
+      "nextActions": ["Choose production job and socket transport", "Define production object storage and OpenAPI needs"]
+    },
+    {
+      "number": 4,
+      "name": "Frontend Foundation",
+      "status": "PARTIAL",
+      "completionEstimate": 85,
+      "requirements": [
+        { "name": "React/Vite routing and protected routes", "status": "COMPLETE", "evidence": ["apps/web/src/App.tsx", "apps/web/src/lib/auth.tsx"], "notes": "Permission guard and 403 view are present." },
+        { "name": "Arabic/English and design system", "status": "PARTIAL", "evidence": ["apps/web/src/lib/dict.ts", "apps/web/src/lib/i18n.tsx", "apps/web/src/styles.css", "apps/web/src/components/ui.tsx"], "notes": "Static/browser parity not fully verified." },
+        { "name": "API state and responsive UI", "status": "COMPLETE", "evidence": ["apps/web/src/lib/api.ts", "apps/web/src/pages"], "notes": "Vite bundle passed previously; visual browser review not done." },
+        { "name": "Frontend automated tests", "status": "PARTIAL", "evidence": ["apps/web/src/App.test.tsx", "apps/web/src/components/DataTable.test.tsx"], "notes": "Both suites fail to load because @testing-library/dom is missing; zero tests executed." }
+      ],
+      "blockers": ["Web test dependency missing; frontend TypeScript build errors in test files"],
+      "nextActions": ["Resolve test package/type configuration", "Perform visual review in browser"]
+    },
+    {
+      "number": 5,
+      "name": "Authentication & Session Management",
+      "status": "PARTIAL",
+      "completionEstimate": 90,
+      "requirements": [
+        { "name": "Login, lockout, rotating refresh and reuse detection", "status": "COMPLETE", "evidence": ["apps/api/src/modules/auth/auth.routes.ts", "apps/api/prisma/schema.prisma"], "notes": "Source verified; auth integration suite not run against isolated DB." },
+        { "name": "Invitation, reset, password change and session revoke", "status": "COMPLETE", "evidence": ["apps/api/src/modules/auth/auth.routes.ts", "apps/api/src/seed/base.ts"], "notes": "Reset invalidates all unused user tokens and revokes refresh sessions transactionally." },
+        { "name": "Production Super Admin password guard", "status": "COMPLETE", "evidence": ["apps/api/src/common/config.ts", "apps/api/src/common/security-config.ts", "apps/api/tests/config-security.test.ts"], "notes": "Missing/default production password rejected; three safe config tests passed." },
+        { "name": "Full DB-backed auth test verification", "status": "UNVERIFIED", "evidence": ["apps/api/tests/auth.test.ts", "apps/api/tests/helpers.ts"], "notes": "Auth tests call destructive resetDb()." }
+      ],
+      "blockers": ["Requires isolated test database for integration tests"],
+      "nextActions": ["Run auth suite only on crm_test or another verified disposable DB", "Review concurrent reset-token consumption"]
+    },
+    {
+      "number": 6,
+      "name": "Departments, Teams & Users",
+      "status": "PARTIAL",
+      "completionEstimate": 85,
+      "requirements": [
+        { "name": "Department/team management and leader assignment", "status": "COMPLETE", "evidence": ["apps/api/src/modules/org/org.routes.ts", "apps/web/src/pages/Departments.tsx", "apps/web/src/pages/Teams.tsx"], "notes": "Team leader create is department-constrained; team size has no member limit." },
+        { "name": "Invitations, users, moves, disable and history", "status": "COMPLETE", "evidence": ["apps/api/src/modules/org/org.routes.ts", "apps/web/src/pages/Users.tsx"], "notes": "Source includes role constraints, pending-work view and membership history." },
+        { "name": "Team leader privilege/scope verification", "status": "PARTIAL", "evidence": ["apps/api/src/modules/org/org.routes.ts", "apps/api/tests/org.test.ts"], "notes": "Enforced in source; integration tests use resetDb and were not run." }
+      ],
+      "blockers": ["Integration authorization tests require isolated DB"],
+      "nextActions": ["Run org tests safely", "Complete target-by-target role authorization matrix"]
+    },
+    {
+      "number": 7,
+      "name": "Roles, Permissions & Data Security",
+      "status": "PARTIAL",
+      "completionEstimate": 88,
+      "requirements": [
+        { "name": "Permission catalog, role editor and per-user overrides", "status": "COMPLETE", "evidence": ["apps/api/src/modules/rbac/permissions.ts", "apps/api/src/modules/rbac/rbac.routes.ts", "apps/web/src/pages/Roles.tsx"], "notes": "Default Treasury Employee lacks account creation and admin permissions." },
+        { "name": "Central own/team/department/all resource scoping", "status": "COMPLETE", "evidence": ["apps/api/src/modules/rbac/policy.ts", "apps/api/src/middleware/http.ts"], "notes": "Must be applied by every endpoint." },
+        { "name": "Phone privacy and 404 isolation", "status": "COMPLETE", "evidence": ["apps/api/src/common/phone.ts", "apps/api/src/modules/inbox/serializers.ts", "apps/api/tests/rbac.test.ts"], "notes": "Response scanner and route tests exist; full suite not run here." },
+        { "name": "Exhaustive endpoint-role test matrix", "status": "PARTIAL", "evidence": ["apps/api/tests/rbac.test.ts"], "notes": "Existing plan notes the matrix is not literally exhaustive." }
+      ],
+      "blockers": ["No current full route-role test run"],
+      "nextActions": ["Execute permission tests on isolated DB", "Review endpoints accepting broad legacy payment.confirm permission"]
+    },
+    {
+      "number": 8,
+      "name": "WhatsApp & Facebook Integration",
+      "status": "BLOCKED",
+      "completionEstimate": 70,
+      "requirements": [
+        { "name": "WhatsApp Cloud API provider and parsing", "status": "UNVERIFIED", "evidence": ["apps/api/src/modules/channels/providers.ts"], "notes": "Provider/parser code exists; no live Meta test." },
+        { "name": "Messenger Page provider and parsing", "status": "UNVERIFIED", "evidence": ["apps/api/src/modules/channels/providers.ts"], "notes": "Provider/parser code exists; no live Page test." },
+        { "name": "Shared callback, verification, signatures and dispatch", "status": "COMPLETE", "evidence": ["apps/api/src/modules/channels/channels.routes.ts", "apps/api/src/app.ts"], "notes": "Source supports /webhooks/meta, raw signature and object routing." },
+        { "name": "Idempotent conversation/Lead processing and recovery", "status": "PARTIAL", "evidence": ["apps/api/src/modules/channels/conversation.service.ts", "apps/api/src/modules/channels/channels.routes.ts", "apps/api/prisma/migrations/20261120000000_meta_webhook_durable_processing/migration.sql"], "notes": "Code present but migration is pending and DB integration tests were not run." },
+        { "name": "Actual Meta assets, credentials and subscriptions", "status": "EXTERNAL ACTION REQUIRED", "evidence": ["apps/api/.env.example", "apps/web/src/pages/Channels.tsx", "docs/META_SETUP.md"], "notes": "Local mode is mock; app ID, secret, verify token and callback are absent." }
+      ],
+      "blockers": ["Meta migration pending", "META_MODE=mock and required configuration/asset association unverified"],
+      "nextActions": ["Review migration and isolated DB plan", "Configure test Meta app/assets and public HTTPS callback", "Run webhook integration tests only on isolated DB", "Verify real test message before downstream business workflow"]
+    },
+    {
+      "number": 9,
+      "name": "Unified Inbox",
+      "status": "PARTIAL",
+      "completionEstimate": 85,
+      "requirements": [
+        { "name": "Conversation filters, messages, notes and statuses", "status": "COMPLETE", "evidence": ["apps/api/src/modules/inbox/inbox.routes.ts", "apps/web/src/pages/Inbox.tsx"], "notes": "Resource scope runs through getScopedConversation." },
+        { "name": "Media, templates, realtime and presence board", "status": "PARTIAL", "evidence": ["apps/api/src/modules/channels/conversation.service.ts", "apps/api/src/realtime/socket.ts", "apps/web/src/pages/Inbox.tsx"], "notes": "Real provider and browser behavior unverified; realtime is process-local." },
+        { "name": "Typing indicator and reactions", "status": "MISSING", "evidence": ["docs/PHASES_CHECKLIST.md", "apps/web/src/pages/Inbox.tsx"], "notes": "Not implemented." },
+        { "name": "Scoped inbox persistence integration", "status": "UNVERIFIED", "evidence": ["apps/api/tests/inbox.test.ts"], "notes": "Tests reset DB and were not run." }
+      ],
+      "blockers": ["Meta inbound readiness and isolated integration DB"],
+      "nextActions": ["Verify real or Meta-test inbound message", "Run inbox scope/dedupe/socket tests safely", "Decide typing/reaction scope"]
+    },
+    {
+      "number": 10,
+      "name": "Conversation Assignment & Lead Management",
+      "status": "PARTIAL",
+      "completionEstimate": 88,
+      "requirements": [
+        { "name": "One Lead per Conversation and conversion", "status": "COMPLETE", "evidence": ["apps/api/src/modules/channels/conversation.service.ts", "apps/api/src/modules/sales/sales.routes.ts", "apps/web/src/pages/Leads.tsx"], "notes": "Database uniqueness on Lead.conversationId." },
+        { "name": "Round-robin, least-loaded, manual and online queue", "status": "COMPLETE", "evidence": ["apps/api/src/modules/channels/conversation.service.ts", "apps/api/src/modules/inbox/inbox.routes.ts"], "notes": "DB concurrency behavior not run." },
+        { "name": "Saved filters", "status": "PARTIAL", "evidence": ["apps/web/src/pages/Leads.tsx"], "notes": "Saved in browser localStorage, not server." },
+        { "name": "Assignment/recovery integration tests", "status": "UNVERIFIED", "evidence": ["apps/api/tests/inbox.test.ts", "apps/api/tests/reassignment.test.ts"], "notes": "Both use resetDb()." }
+      ],
+      "blockers": ["No safe DB-backed run"],
+      "nextActions": ["Exercise assignment load/cap, waiting queue and lead recovery in isolated DB"]
+    },
+    {
+      "number": 11,
+      "name": "CRM & Sales",
+      "status": "PARTIAL",
+      "completionEstimate": 90,
+      "requirements": [
+        { "name": "Lead conversion to Customer", "status": "COMPLETE", "evidence": ["apps/api/src/modules/sales/sales.routes.ts", "apps/api/src/modules/sales/customers.service.ts", "apps/web/src/pages/Leads.tsx"], "notes": "No standalone customer creation page/POST route." },
+        { "name": "Create customer file and contract together", "status": "COMPLETE", "evidence": ["apps/web/src/pages/Inbox.tsx", "apps/api/src/modules/sales/sales.routes.ts"], "notes": "Single transaction creates customer if needed, file, contract and lines." },
+        { "name": "Customer/file/contract cardinality", "status": "COMPLETE", "evidence": ["apps/api/prisma/schema.prisma"], "notes": "Customer has many files; file has at most one contract." },
+        { "name": "One open file per conversation concurrency", "status": "PARTIAL", "evidence": ["apps/api/src/modules/sales/sales.routes.ts", "apps/api/prisma/schema.prisma"], "notes": "App-level check is race-prone and not DB enforced." },
+        { "name": "Contract translation separation and commission base", "status": "COMPLETE", "evidence": ["apps/api/src/modules/sales/contract-math.ts", "apps/web/src/components/ContractForm.tsx", "apps/api/tests/unit.test.ts"], "notes": "Pure math verified; downstream finance ledger/report is missing." }
+      ],
+      "blockers": ["End-to-end customer test depends on verified Meta or a safe isolated fixture"],
+      "nextActions": ["Resolve file concurrency invariant", "Verify CRM workflow on isolated test data after Meta is ready"]
+    },
+    {
+      "number": 12,
+      "name": "Payments & Cashier / Treasury",
+      "status": "PARTIAL",
+      "completionEstimate": 78,
+      "requirements": [
+        { "name": "Accounts and confirmed-only balances", "status": "COMPLETE", "evidence": ["apps/api/src/modules/payments/payments.routes.ts", "apps/web/src/pages/Payments.tsx", "apps/api/prisma/migrations/20261119000000_treasury_payments/migration.sql"], "notes": "Balance is grouped from confirmed Payment rows by account." },
+        { "name": "Scoped requests, rejection and cancellation", "status": "COMPLETE", "evidence": ["apps/api/src/modules/payments/payments.routes.ts", "apps/api/src/modules/rbac/permissions.ts"], "notes": "API scope and permission checks are present." },
+        { "name": "Partial receipts, overpay/concurrency, currency/reference validation", "status": "COMPLETE", "evidence": ["apps/api/src/modules/payments/payments.routes.ts"], "notes": "Source uses row locks, expected version and transactional updates; tests unrun." },
+        { "name": "Duplicate pending request prevention", "status": "PARTIAL", "evidence": ["apps/api/src/modules/payments/payments.routes.ts", "apps/api/src/modules/sales/sales.routes.ts"], "notes": "Pending request totals are not subtracted; legacy and Treasury create routes coexist." },
+        { "name": "DB-backed Treasury tests", "status": "UNVERIFIED", "evidence": ["apps/api/tests/payments.test.ts", "apps/api/tests/helpers.ts"], "notes": "Tests call TRUNCATE via resetDb; not run." }
+      ],
+      "blockers": ["No isolated DB test run"],
+      "nextActions": ["Aggregate outstanding requests when validating new requests", "Unify/deprecate duplicate request path", "Run payments suite against isolated DB", "Keep expenses/transfers out of scope until explicitly planned"]
+    },
+    {
+      "number": 13,
+      "name": "Operations",
+      "status": "MISSING",
+      "completionEstimate": 5,
+      "requirements": [
+        { "name": "Operations assignment, task and status workflow", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma", "apps/web/src/App.tsx"], "notes": "Models/state values exist; route/page is Soon." },
+        { "name": "Document review, submission, outcome and delivery", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma"], "notes": "No API/service workflow found." },
+        { "name": "Employee completion/audit records", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma"], "notes": "Supporting model exists without operations writers." }
+      ],
+      "blockers": ["Operations business transitions and payment eligibility need sign-off"],
+      "nextActions": ["Implement assignment/checklist/review/submission/outcome with scope and audit"]
+    },
+    {
+      "number": 14,
+      "name": "Translation",
+      "status": "MISSING",
+      "completionEstimate": 10,
+      "requirements": [
+        { "name": "Create request only when translation selected", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma", "apps/api/src/modules/sales/sales.routes.ts"], "notes": "Checkbox and fee exist, no TranslationRequest creation." },
+        { "name": "Translator assignment/documents/review/delivery", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma", "apps/web/src/App.tsx"], "notes": "Models exist; page is Soon and no API routes." },
+        { "name": "No request when unchecked", "status": "UNVERIFIED", "evidence": ["apps/web/src/components/ContractForm.tsx"], "notes": "No request logic exists to verify either branch." }
+      ],
+      "blockers": ["Depends on Operations document ownership and file eligibility"],
+      "nextActions": ["Define request lifecycle and implement checked/unchecked contract hooks"]
+    },
+    {
+      "number": 15,
+      "name": "Finance & Commissions",
+      "status": "PARTIAL",
+      "completionEstimate": 25,
+      "requirements": [
+        { "name": "Service/translation contract separation", "status": "COMPLETE", "evidence": ["apps/api/src/modules/sales/contract-math.ts", "apps/api/prisma/schema.prisma"], "notes": "Exact Decimal math separates the values." },
+        { "name": "Commission base excludes translation", "status": "COMPLETE", "evidence": ["apps/api/src/modules/sales/contract-math.ts", "apps/api/src/modules/sales/sales.routes.ts", "apps/api/src/modules/payments/payments.routes.ts", "apps/api/tests/unit.test.ts"], "notes": "Verified display/calculation base is service only." },
+        { "name": "Commission posting, approval/payment and finance reports", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma", "apps/web/src/App.tsx"], "notes": "Models/permissions exist; no writer/routes/report page." },
+        { "name": "Expenses and revenue workflow", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma"], "notes": "Expense/Revenue schema only." }
+      ],
+      "blockers": ["Operations and revenue recognition rules are undefined/incomplete"],
+      "nextActions": ["Specify commission accrual and approval rules", "Implement all calculations from service-only base", "Add ledger/report tests"]
+    },
+    {
+      "number": 16,
+      "name": "Ads & Marketing",
+      "status": "PARTIAL",
+      "completionEstimate": 25,
+      "requirements": [
+        { "name": "Campaign/spend models and lead attribution fields", "status": "COMPLETE", "evidence": ["apps/api/prisma/schema.prisma", "apps/api/src/modules/channels/providers.ts"], "notes": "Referral parser associates a known campaign ID." },
+        { "name": "Campaign CRUD, budgets, spend and performance UI", "status": "MISSING", "evidence": ["apps/web/src/App.tsx", "apps/api/src/modules"], "notes": "No Ads route; page is Soon." },
+        { "name": "Meta Marketing API integration", "status": "MISSING", "evidence": ["docs/META_SETUP.md"], "notes": "Messaging integration is separate; no marketing spend sync." }
+      ],
+      "blockers": ["Campaign data source and KPI definitions required"],
+      "nextActions": ["Implement manual campaign/spend management first if required", "Plan separate Ads API authorization/review"]
+    },
+    {
+      "number": 17,
+      "name": "Notifications & SLA",
+      "status": "PARTIAL",
+      "completionEstimate": 48,
+      "requirements": [
+        { "name": "In-app notification API/socket", "status": "COMPLETE", "evidence": ["apps/api/src/modules/notifications/notifications.ts", "apps/api/src/realtime/socket.ts"], "notes": "Persisted recipient-specific notifications." },
+        { "name": "Invite/reset email and follow-up tasks", "status": "PARTIAL", "evidence": ["apps/api/src/common/mailer.ts", "apps/api/src/modules/auth/auth.routes.ts", "apps/api/src/modules/org/org.routes.ts", "apps/api/src/modules/sales/sales.routes.ts"], "notes": "Source exists; SMTP delivery not verified." },
+        { "name": "SLA scheduler, overdue alert and auto-forward", "status": "MISSING", "evidence": ["apps/api/prisma/schema.prisma", "apps/api/src/modules/inbox/inbox.routes.ts"], "notes": "Timer rows are created/resolved but no worker scans due timers." }
+      ],
+      "blockers": ["Durable scheduler/queue decision"],
+      "nextActions": ["Implement due-timer worker with idempotency and audit", "Verify mail provider and retry behavior"]
+    },
+    {
+      "number": 18,
+      "name": "Dashboards & Analytics",
+      "status": "PARTIAL",
+      "completionEstimate": 45,
+      "requirements": [
+        { "name": "Role-specific CRM home dashboard", "status": "PARTIAL", "evidence": ["apps/web/src/pages/Dashboard.tsx"], "notes": "Uses role-enabled lists; counts/data are capped at 100 rows." },
+        { "name": "Treasury per-currency summary", "status": "COMPLETE", "evidence": ["apps/api/src/modules/payments/payments.routes.ts", "apps/web/src/pages/Payments.tsx"], "notes": "Confirmed receipts grouped by currency." },
+        { "name": "Sales/finance/team reports and filters", "status": "MISSING", "evidence": ["apps/web/src/App.tsx"], "notes": "Reports page is Soon; aggregate APIs absent." },
+        { "name": "Analytics correctness tests", "status": "UNVERIFIED", "evidence": ["apps/api/tests"], "notes": "No dedicated aggregate correctness test executed." }
+      ],
+      "blockers": ["Requires complete finance/operations data and scoped aggregate design"],
+      "nextActions": ["Add scoped aggregate endpoints and date filters", "Test totals against isolated fixtures"]
+    },
+    {
+      "number": 19,
+      "name": "Search, Audit Logs & Settings",
+      "status": "PARTIAL",
+      "completionEstimate": 60,
+      "requirements": [
+        { "name": "Audit log API/UI and system settings", "status": "COMPLETE", "evidence": ["apps/api/src/modules/system/system.routes.ts", "apps/api/src/common/audit.ts", "apps/web/src/pages/Audit.tsx", "apps/web/src/pages/Settings.tsx"], "notes": "Action/entity filters and settings permission present." },
+        { "name": "Per-module search", "status": "COMPLETE", "evidence": ["apps/api/src/modules/inbox/inbox.routes.ts", "apps/api/src/modules/sales/sales.routes.ts", "apps/api/src/modules/payments/payments.routes.ts"], "notes": "Phone search uses hash and results are masked by serializer." },
+        { "name": "Global search and complete activity timeline", "status": "MISSING", "evidence": ["apps/api/src/modules/system/system.routes.ts", "apps/web/src/pages"], "notes": "No global search endpoint/page; audit coverage not exhaustive." }
+      ],
+      "blockers": [],
+      "nextActions": ["Define global search result scope/permissions", "Create sensitive-action audit coverage checklist"]
+    },
+    {
+      "number": 20,
+      "name": "Testing, Security & Performance",
+      "status": "PARTIAL",
+      "completionEstimate": 55,
+      "requirements": [
+        { "name": "API TypeScript typecheck", "status": "COMPLETE", "evidence": ["apps/api/package.json"], "notes": "Passed during this audit." },
+        { "name": "Safe database-free API tests", "status": "COMPLETE", "evidence": ["apps/api/tests/unit.test.ts", "apps/api/tests/config-security.test.ts"], "notes": "18 passed with isolated dummy DB URL; no DB helper imported." },
+        { "name": "API integration safety", "status": "PARTIAL", "evidence": ["apps/api/tests/helpers.ts", "apps/api/tests/inbox.test.ts", "apps/api/tests/payments.test.ts"], "notes": "resetDb truncates all public tables; local test DB not verified." },
+        { "name": "Web tests", "status": "PARTIAL", "evidence": ["apps/web/src/App.test.tsx", "apps/web/src/components/DataTable.test.tsx"], "notes": "Failed at load due missing @testing-library/dom; zero tests executed." },
+        { "name": "Performance/load verification", "status": "MISSING", "evidence": ["apps/api/src/common/queue.ts", "apps/api/src/modules/inbox/inbox.routes.ts"], "notes": "No load test/measurements; in-process queue and sampled dashboard queries." }
+      ],
+      "blockers": ["Safe isolated integration DB unavailable/unspecified", "Web testing dependency/type setup broken"],
+      "nextActions": ["Never run resetDb suites against current crm DB", "Create isolated test config", "Add authz/concurrency/load test plan"]
+    },
+    {
+      "number": 21,
+      "name": "Production Deployment",
+      "status": "PARTIAL",
+      "completionEstimate": 25,
+      "requirements": [
+        { "name": "Local dependency compose", "status": "COMPLETE", "evidence": ["docker/docker-compose.yml"], "notes": "Postgres on host port 5433 plus Redis and Mailpit." },
+        { "name": "Production secrets/config guards", "status": "PARTIAL", "evidence": ["apps/api/src/common/config.ts", "apps/api/.env.example"], "notes": "Super Admin/JWT/Meta checks exist; no secret-manager or deployment config." },
+        { "name": "Production app hosting, storage, queue, backup and monitoring", "status": "MISSING", "evidence": ["docker/docker-compose.yml", "apps/api/src/common/storage.ts", "apps/api/src/common/queue.ts"], "notes": "No production deployment assets found." },
+        { "name": "CI execution/deployment verification", "status": "UNVERIFIED", "evidence": [".github/workflows/ci.yml"], "notes": "Workflow structure malformed; no remote CI result checked." }
+      ],
+      "blockers": ["CI YAML invalid", "Production hosting/backup/secrets/observability plan absent", "Meta external setup incomplete"],
+      "nextActions": ["Repair CI", "Choose production topology and security controls", "Stage migration and webhook rollout with approval"]
+    }
+  ],
+  "criticalBlockers": [
+    "Phase 8: Meta mode is mock and required app/asset/webhook configuration is absent.",
+    "Phase 8: 20261120000000_meta_webhook_durable_processing is pending on the configured development database.",
+    "Phase 20: API integration tests call resetDb() and truncate tables; no local isolated test DB is verified.",
+    "Phase 21: .github/workflows/ci.yml has malformed indentation and cannot be trusted to run.",
+    "Phase 1: root build references nonexistent packages/shared."
+  ],
+  "externalDependencies": [
+    "Meta Developer app and Business Portfolio association",
+    "WABA, registered Cloud API phone number, Facebook Page and authorized tokens",
+    "Public HTTPS webhook host/tunnel and App Dashboard subscriptions",
+    "Meta App Review/business verification as required by deployment/use case",
+    "Production host, database backup, secret storage, object storage, queue/socket topology and monitoring"
+  ],
+  "recommendedNextPhase": 8,
+  "recommendedNextPhaseRationale": "Phase 8 is the current gate: migrate only after approval on an isolated DB, configure Meta test assets, and verify real inbound message → conversation → Lead before later workflow testing.",
+  "verification": {
+    "apiTypecheck": "PASSED",
+    "safeApiTests": "PASSED: 18 tests across unit.test.ts and config-security.test.ts",
+    "prismaValidate": "PASSED",
+    "prismaMigrateStatus": "READ ONLY: Treasury applied; Meta migration pending",
+    "webTests": "FAILED BEFORE TEST EXECUTION: missing @testing-library/dom",
+    "webTypescriptBuild": "FAILED: existing test files have missing Testing Library exports and implicit-any error",
+    "viteBundle": "PASSED in prior current session; no deployment validation",
+    "databaseRecordsChanged": false,
+    "migrationsApplied": false
+  }
+}

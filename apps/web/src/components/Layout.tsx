@@ -18,7 +18,7 @@ export const NAV: NavItem[] = [
   { to: '/files', key: 'nav.files', icon: 'file', perm: ['file.read.own', 'file.read.team', 'file.read.all', 'file.read.ops'], group: 'group.sales' },
   { to: '/tasks', key: 'nav.tasks', icon: 'check', perm: ['task.manage'], group: 'group.sales' },
   { to: '/presence', key: 'nav.presence', icon: 'activity', perm: ['presence.read.team', 'presence.read.all'], group: 'group.sales' },
-  { to: '/payments', key: 'nav.payments', icon: 'wallet', perm: ['payment.confirm', 'payment.read'], group: 'group.operations' },
+  { to: '/payments', key: 'nav.payments', icon: 'wallet', perm: ['payment.confirm', 'payment.read', 'payment.request.send', 'treasury.accounts.view', 'treasury.accounts.create', 'treasury.accounts.manage', 'treasury.requests.view', 'treasury.requests.review', 'treasury.receipts.create', 'treasury.transactions.view', 'treasury.reports.view'], group: 'group.operations' },
   { to: '/operations', key: 'nav.operations', icon: 'briefcase', perm: ['operations.manage'], group: 'group.operations' },
   { to: '/translation', key: 'nav.translation', icon: 'languages', perm: ['translation.manage'], group: 'group.operations' },
   { to: '/finance', key: 'nav.finance', icon: 'chart', perm: ['finance.read', 'finance.manage'], group: 'group.operations' },
