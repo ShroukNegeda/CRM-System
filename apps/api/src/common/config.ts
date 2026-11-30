@@ -2,9 +2,11 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { assertSuperAdminPassword, DEFAULT_SUPER_ADMIN_PASSWORD } from './security-config.js';
 
+const enabledFlag = z.enum(['true', 'false']).default('true').transform((value) => value === 'true');
+
 dotenv.config({ path: process.env.NODE_ENV === 'test' ? '.env.test' : '.env' });
 
-const schema = z.object({
+export const runtimeConfigSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().default(4000),
   DATABASE_URL: z.string().url(),
@@ -28,12 +30,19 @@ const schema = z.object({
   WHATSAPP_VERIFY_TOKEN: z.string().default(''),
   META_WEBHOOK_URL: z.union([z.literal(''), z.string().url()]).default(''),
   META_GRAPH_VERSION: z.string().default('v27.0'),
+  // Hostinger test mode can disable Socket.IO and process webhooks inline.
+  // Defaults preserve the existing production runtime behavior.
+  SOCKET_IO_ENABLED: enabledFlag,
+  WEBHOOK_PROCESSING_MODE: z.enum(['queued', 'inline']).default('queued'),
   // Security / tuning
   BCRYPT_ROUNDS: z.coerce.number().default(12),
   RATE_LIMIT_ENABLED: z.coerce.boolean().default(true),
+}).refine((value) => value.WEBHOOK_PROCESSING_MODE !== 'inline' || !value.SOCKET_IO_ENABLED, {
+  message: 'Inline webhook processing requires SOCKET_IO_ENABLED=false',
+  path: ['WEBHOOK_PROCESSING_MODE'],
 });
 
-const parsed = schema.safeParse(process.env);
+const parsed = runtimeConfigSchema.safeParse(process.env);
 if (!parsed.success) {
   // Fail fast with a readable message
   console.error('❌ Invalid environment configuration:\n', parsed.error.flatten().fieldErrors);

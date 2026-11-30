@@ -33,14 +33,27 @@ async function receive(req: Request, provider: 'whatsapp' | 'messenger') {
   // Signature is validated on the RAW body with the Meta app secret.
   if (!verifySignature(req.rawBody, req.get('x-hub-signature-256'), config.META_APP_SECRET)) throw Unauthorized('Invalid webhook signature');
   const eventKey = `${provider}:${sha256(req.rawBody!.toString('utf8'))}`;
+  let ev: { id: string };
   try {
-    const ev = await prisma.webhookEvent.create({ data: { provider, eventKey, payload: req.body } });
-    scheduleWebhook(ev.id);
-    return { accepted: true };
+    ev = await prisma.webhookEvent.create({ data: { provider, eventKey, payload: req.body } });
   } catch (e: any) {
-    if (e?.code === 'P2002') return { accepted: true, duplicate: true }; // Meta retry of the same payload
+    if (e?.code === 'P2002') {
+      // In inline mode, a Meta retry must finish a previously accepted but
+      // unfinished durable event rather than acknowledging it as a duplicate.
+      if (config.WEBHOOK_PROCESSING_MODE === 'inline') {
+        const prior = await prisma.webhookEvent.findUnique({ where: { eventKey } });
+        if (!prior) throw e;
+        if (prior.status === 'PROCESSED') return { accepted: true, duplicate: true };
+        await processWebhookEvent(prior.id, true);
+        return { accepted: true, duplicate: true };
+      }
+      return { accepted: true, duplicate: true }; // Preserve queued Production behavior.
+    }
     throw e;
   }
+  if (config.WEBHOOK_PROCESSING_MODE === 'inline') await processWebhookEvent(ev.id, true);
+  else scheduleWebhook(ev.id);
+  return { accepted: true };
 }
 // Dedicated WhatsApp Cloud API callback. Messenger continues using the existing shared callback.
 whatsappWebhookRouter.get('/meta/whatsapp', h(async (req, res) => {
@@ -63,46 +76,63 @@ webhookRouter.post('/meta', h(async (req, res) => {
   ok(res, await receive(req, provider));
 }));
 
-registerJob<{ id: string }>('webhook', async ({ id }) => {
-  // Claim atomically so a duplicate queue delivery or another API process cannot
-  // process the same event at the same time. Stale PROCESSING rows are recovered
-  // by the poller below after a process crash.
+async function processWebhookEvent(id: string, failIfBusy = false) {
+  // Claim atomically so duplicate deliveries cannot process the same event at
+  // the same time. Queued production recovery is handled by the poller below;
+  // inline test mode reclaims only after the Hostinger request window elapsed.
   const claim = await prisma.webhookEvent.updateMany({
-    where: { id, status: { in: ['RECEIVED', 'FAILED'] } },
+    where: failIfBusy
+      ? { id, OR: [
+          { status: { in: ['RECEIVED', 'FAILED'] } },
+          // The managed host can terminate a request at 120 seconds. Reclaim
+          // an abandoned inline lease only after that request window elapsed.
+          { status: 'PROCESSING', processingAt: { lt: new Date(Date.now() - 125_000) } },
+        ] }
+      : { id, status: { in: ['RECEIVED', 'FAILED'] } },
     data: { status: 'PROCESSING', processingAt: new Date(), attempts: { increment: 1 } },
   });
-  if (!claim.count) { scheduledWebhookIds.delete(id); return; }
-  const ev = await prisma.webhookEvent.findUniqueOrThrow({ where: { id } });
+  if (!claim.count) {
+    scheduledWebhookIds.delete(id);
+    const current = await prisma.webhookEvent.findUnique({ where: { id }, select: { status: true } });
+    if (current?.status === 'PROCESSED') return;
+    if (failIfBusy) throw new AppError(503, 'WEBHOOK_PROCESSING', 'Webhook event is still being processed; retry delivery');
+    return;
+  }
   try {
+    const ev = await prisma.webhookEvent.findUniqueOrThrow({ where: { id } });
     const events = ev.provider === 'whatsapp' ? parseWhatsApp(ev.payload) : parseMessenger(ev.payload);
     for (const e of events) { if (e.kind === 'message') await ingestMessage(e); else await applyStatus(e); }
     await prisma.webhookEvent.update({ where: { id }, data: { status: 'PROCESSED', processingAt: null, processedAt: new Date(), error: null } });
   } catch (err: any) {
     logger.error({ err, id }, 'webhook processing failed');
     await prisma.webhookEvent.update({ where: { id }, data: { status: 'FAILED', processingAt: null, error: String(err?.message ?? err).slice(0, 500) } });
-    throw err; // let the queue retry / dead-letter
+    throw err;
   } finally {
     scheduledWebhookIds.delete(id);
   }
-});
+}
+
+registerJob<{ id: string }>('webhook', async ({ id }) => processWebhookEvent(id));
 
 // The in-process queue is intentionally lightweight. Persisted RECEIVED events
 // are picked up after restart, while stale PROCESSING rows recover from crashes.
-const webhookPoller = setInterval(() => {
-  void (async () => {
-    const staleBefore = new Date(Date.now() - 60_000);
-    const rows = await prisma.webhookEvent.findMany({
-      where: { OR: [{ status: 'RECEIVED' }, { status: 'PROCESSING', processingAt: { lt: staleBefore } }] },
-      orderBy: { receivedAt: 'asc' }, take: 50, select: { id: true },
-    });
-    await prisma.webhookEvent.updateMany({
-      where: { status: 'PROCESSING', processingAt: { lt: staleBefore } },
-      data: { status: 'RECEIVED', processingAt: null },
-    });
-    for (const row of rows) if (row) scheduleWebhook(row.id);
-  })().catch((err) => logger.error({ err }, 'webhook recovery scan failed'));
-}, 5_000);
-webhookPoller.unref();
+if (config.WEBHOOK_PROCESSING_MODE === 'queued') {
+  const webhookPoller = setInterval(() => {
+    void (async () => {
+      const staleBefore = new Date(Date.now() - 60_000);
+      const rows = await prisma.webhookEvent.findMany({
+        where: { OR: [{ status: 'RECEIVED' }, { status: 'PROCESSING', processingAt: { lt: staleBefore } }] },
+        orderBy: { receivedAt: 'asc' }, take: 50, select: { id: true },
+      });
+      await prisma.webhookEvent.updateMany({
+        where: { status: 'PROCESSING', processingAt: { lt: staleBefore } },
+        data: { status: 'RECEIVED', processingAt: null },
+      });
+      for (const row of rows) if (row) scheduleWebhook(row.id);
+    })().catch((err) => logger.error({ err }, 'webhook recovery scan failed'));
+  }, 5_000);
+  webhookPoller.unref();
+}
 
 // ============ Admin: channel accounts ============
 export const channelsRouter = Router();

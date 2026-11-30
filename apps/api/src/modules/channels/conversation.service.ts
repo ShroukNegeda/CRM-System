@@ -5,7 +5,7 @@ import { putFile } from '../../common/storage.js';
 import { encryptPhone, phoneHash } from '../../common/phone.js';
 import { getSetting } from '../../common/settings.js';
 import { AppError, Unprocessable } from '../../common/errors.js';
-import { notify } from '../notifications/notifications.js';
+import { notify, notifyOnce } from '../notifications/notifications.js';
 import { credsOf, providerFor, type InboundMessage, type InboundStatus } from './providers.js';
 
 const ORDER = ['QUEUED', 'SENT', 'DELIVERED', 'READ'];
@@ -60,31 +60,55 @@ export async function ingestMessage(ev: InboundMessage) {
     conv = await prisma.conversation.update({ where: { id: conv.id }, data: { leadId: lead.id } });
   }
 
-  // Idempotent message insert (unique conversationId + externalMessageId).
+  // Keep the unique message insert and the corresponding conversation counters
+  // in one transaction. A failure between these writes must leave neither half
+  // committed, so a webhook retry can safely perform both again.
+  const conversationId = conv.id;
+  const conversationStatus = conv.status;
   let message;
+  let messageWasCreated = false;
   try {
-    message = await prisma.message.create({
-      data: { conversationId: conv.id, direction: 'INBOUND', type: ev.type, body: ev.body, externalMessageId: ev.messageId, deliveryStatus: 'DELIVERED', sentAt: ev.timestamp },
+    const result = await prisma.$transaction(async (tx) => {
+      const createdMessage = await tx.message.create({
+        data: { conversationId, direction: 'INBOUND', type: ev.type, body: ev.body, externalMessageId: ev.messageId, deliveryStatus: 'DELIVERED', sentAt: ev.timestamp },
+      });
+      const updatedConversation = await tx.conversation.update({
+        where: { id: conversationId },
+        data: { lastMessageAt: ev.timestamp, lastInboundAt: ev.timestamp, unreadCount: { increment: 1 }, status: conversationStatus === 'CLOSED' ? 'OPEN' : undefined },
+      });
+      return { message: createdMessage, conversation: updatedConversation };
     });
+    message = result.message;
+    conv = result.conversation;
+    messageWasCreated = true;
   } catch (e: any) {
-    if (e?.code === 'P2002') return { duplicate: true, conversationId: conv.id };
-    throw e;
+    if (e?.code !== 'P2002') throw e;
+    // A duplicate is not a completed ingest: earlier work may have committed
+    // while later work failed. Continue below without incrementing unread twice.
+    const existing = await prisma.message.findUnique({
+      where: { conversationId_externalMessageId: { conversationId: conv.id, externalMessageId: ev.messageId } },
+    });
+    if (!existing) throw e;
+    message = existing;
+    conv = await prisma.conversation.findUniqueOrThrow({ where: { id: conv.id } });
   }
 
   if (ev.media) {
     try {
-      const dl = await providerFor(ev.channel).downloadMedia(credsOf(acc), ev.media);
-      if (dl) {
+      const existingAttachment = await prisma.messageAttachment.findFirst({ where: { messageId: message.id }, select: { id: true } });
+      if (!existingAttachment) {
+        const dl = await providerFor(ev.channel).downloadMedia(credsOf(acc), ev.media);
+        if (!dl) throw new AppError(502, 'MEDIA_DOWNLOAD_FAILED', 'Inbound media could not be downloaded');
         const stored = await putFile(dl.data, dl.mimeType, 'chat');
         await prisma.messageAttachment.create({ data: { messageId: message.id, storageKey: stored.key, mimeType: stored.mimeType, size: stored.size, originalName: ev.media.filename } });
       }
-    } catch (err) { logger.warn({ err }, 'media download failed'); } // message is kept; media can be retried
+    } catch (err) {
+      logger.warn({ err }, 'media download failed');
+      // Leave the durable webhook event retryable. A successful ack here would
+      // permanently mark the message processed while its attachment is absent.
+      throw err;
+    }
   }
-
-  conv = await prisma.conversation.update({
-    where: { id: conv.id },
-    data: { lastMessageAt: ev.timestamp, lastInboundAt: ev.timestamp, unreadCount: { increment: 1 }, status: conv.status === 'CLOSED' ? 'OPEN' : undefined },
-  });
 
   if (isNew) {
     await autoAssign(conv.id);
@@ -93,8 +117,11 @@ export async function ingestMessage(ev: InboundMessage) {
   }
   const fresh = await prisma.conversation.findUniqueOrThrow({ where: { id: conv.id } });
   bus.emit('message.created', { conversationId: conv.id, messageId: message.id, teamId: fresh.teamId, assigneeId: fresh.assigneeId, direction: 'INBOUND' });
-  if (fresh.assigneeId) await notify(fresh.assigneeId, { type: 'conversation.new_message', title: 'New message', body: fresh.contactName ?? 'Customer', entityType: 'Conversation', entityId: fresh.id });
-  return { conversationId: conv.id, messageId: message.id, isNew };
+  if (fresh.assigneeId) {
+    const notification = { type: 'conversation.new_message', title: 'New message', body: fresh.contactName ?? 'Customer', entityType: 'Conversation', entityId: fresh.id };
+    await notifyOnce(fresh.assigneeId, notification, `inbound:${acc.id}:${ev.messageId}`);
+  }
+  return { conversationId: conv.id, messageId: message.id, isNew, duplicate: !messageWasCreated };
 }
 
 export async function applyStatus(ev: InboundStatus) {

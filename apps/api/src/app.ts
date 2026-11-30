@@ -11,6 +11,7 @@ import { logger } from './common/logger.js';
 import { prisma } from './common/prisma.js';
 import { errorHandler, notFoundHandler } from './middleware/http.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import { temporaryAuthDiagnosticRouter } from './modules/auth/temporary-auth-diagnostic.routes.js';
 import { channelsRouter, webhookRouter, whatsappWebhookRouter } from './modules/channels/channels.routes.js';
 import { inboxRouter } from './modules/inbox/inbox.routes.js';
 import { notificationsRouter } from './modules/notifications/notifications.js';
@@ -40,6 +41,7 @@ export function createApp() {
   app.use('/api', rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: true, legacyHeaders: false, skip: () => !config.RATE_LIMIT_ENABLED || config.isTest, message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests' } } }));
   app.use('/webhooks', webhookRouter);
   app.use('/api/webhooks', whatsappWebhookRouter);
+  app.use('/api/_temporary', temporaryAuthDiagnosticRouter);
   app.use('/api/auth', authRouter);
   app.use('/api', systemRouter);
   app.use('/api', orgRouter);

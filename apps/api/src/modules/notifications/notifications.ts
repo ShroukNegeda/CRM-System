@@ -5,6 +5,7 @@ import { ok, noContent } from '../../common/response.js';
 import { actorOf, authenticate, h, q, validate } from '../../middleware/http.js';
 import { pageQuery, paginateArgs, pageResult } from '../../middleware/pagination.js';
 import { z } from 'zod';
+import crypto from 'node:crypto';
 
 export async function notify(
   userId: string,
@@ -12,6 +13,27 @@ export async function notify(
   db: DB = prisma,
 ) {
   const row = await db.notification.create({ data: { userId, ...n } });
+  bus.emit('notification.created', { userId, notificationId: row.id });
+  return row;
+}
+
+/** Create a notification once for a durable event that may be retried. */
+export async function notifyOnce(
+  userId: string,
+  n: { type: string; title: string; body?: string; entityType?: string; entityId?: string },
+  dedupeKey: string,
+  db: DB = prisma,
+) {
+  const id = `dedupe_${crypto.createHash('sha256').update(`${userId}:${dedupeKey}`).digest('hex')}`;
+  let row;
+  try {
+    row = await db.notification.create({ data: { id, userId, ...n } });
+  } catch (error: any) {
+    if (error?.code !== 'P2002') throw error;
+    const existing = await db.notification.findUnique({ where: { id } });
+    if (existing) return existing;
+    throw error;
+  }
   bus.emit('notification.created', { userId, notificationId: row.id });
   return row;
 }

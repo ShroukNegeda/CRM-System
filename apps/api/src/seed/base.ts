@@ -1,38 +1,42 @@
 import bcrypt from 'bcryptjs';
 import { config } from '../common/config.js';
 import { assertSuperAdminPassword } from '../common/security-config.js';
-import { prisma } from '../common/prisma.js';
+import { prisma, Prisma } from '../common/prisma.js';
 import { SETTING_DEFAULTS } from '../common/settings.js';
 import { ALL_KEYS, DEFAULT_ROLES, PERMISSIONS, ROLE_DEPARTMENT } from '../modules/rbac/permissions.js';
 
-const DEPARTMENTS = [
+export const DEPARTMENTS = [
   ['MANAGEMENT', 'Management'], ['SALES', 'Sales'], ['TREASURY_ACCOUNTING', 'Treasury & Accounting'],
   ['OPERATIONS', 'Operations'], ['TRANSLATION', 'Translation'], ['ADS', 'Advertising'],
 ] as const;
+export const EXPENSE_CATEGORIES = ['Salaries', 'Rent', 'Utilities', 'Advertising', 'Government fees', 'Other'] as const;
+
+type SeedClient = typeof prisma | Prisma.TransactionClient;
 
 /** Idempotent. Safe to run on every deploy: never overwrites edited roles of existing deployments' custom setup except adding missing system data. */
-export async function seedBase(opts: { rounds?: number } = {}) {
+export async function seedBase(opts: { rounds?: number; client?: Prisma.TransactionClient } = {}) {
+  const db: SeedClient = opts.client ?? prisma;
   assertSuperAdminPassword(config.NODE_ENV, config.SUPER_ADMIN_PASSWORD);
-  for (const [type, name] of DEPARTMENTS) await prisma.department.upsert({ where: { type }, update: {}, create: { type, name } });
-  for (const key of ALL_KEYS) await prisma.permission.upsert({ where: { key }, update: { description: PERMISSIONS[key] }, create: { key, description: PERMISSIONS[key] } });
-  const perms = await prisma.permission.findMany();
+  for (const [type, name] of DEPARTMENTS) await db.department.upsert({ where: { type }, update: {}, create: { type, name } });
+  for (const key of ALL_KEYS) await db.permission.upsert({ where: { key }, update: { description: PERMISSIONS[key] }, create: { key, description: PERMISSIONS[key] } });
+  const perms = await db.permission.findMany();
   const byKey = new Map(perms.map((p) => [p.key, p.id]));
   for (const [name, def] of Object.entries(DEFAULT_ROLES)) {
-    const existing = await prisma.role.findUnique({ where: { name } });
-    const role = existing ?? (await prisma.role.create({ data: { name, description: def.description, isSystem: true } }));
+    const existing = await db.role.findUnique({ where: { name } });
+    const role = existing ?? (await db.role.create({ data: { name, description: def.description, isSystem: true } }));
     if (!existing || name === 'Super Admin') {
-      await prisma.rolePermission.deleteMany({ where: { roleId: role.id } });
-      await prisma.rolePermission.createMany({ data: def.permissions.map((k) => ({ roleId: role.id, permissionId: byKey.get(k)! })) });
+      await db.rolePermission.deleteMany({ where: { roleId: role.id } });
+      await db.rolePermission.createMany({ data: def.permissions.map((k) => ({ roleId: role.id, permissionId: byKey.get(k)! })) });
     }
   }
-  for (const [key, d] of Object.entries(SETTING_DEFAULTS)) await prisma.systemSetting.upsert({ where: { key }, update: {}, create: { key, value: d.value as any, description: d.description } });
-  const adminRole = await prisma.role.findUniqueOrThrow({ where: { name: 'Super Admin' } });
-  const mgmt = await prisma.department.findUniqueOrThrow({ where: { type: 'MANAGEMENT' } });
+  for (const [key, d] of Object.entries(SETTING_DEFAULTS)) await db.systemSetting.upsert({ where: { key }, update: {}, create: { key, value: d.value as any, description: d.description } });
+  const adminRole = await db.role.findUniqueOrThrow({ where: { name: 'Super Admin' } });
+  const mgmt = await db.department.findUniqueOrThrow({ where: { type: 'MANAGEMENT' } });
   const email = config.SUPER_ADMIN_EMAIL.toLowerCase();
-  if (!(await prisma.user.findUnique({ where: { email } }))) {
-    await prisma.user.create({ data: { email, fullName: 'Afandy Admin', passwordHash: await bcrypt.hash(config.SUPER_ADMIN_PASSWORD, opts.rounds ?? config.BCRYPT_ROUNDS), status: 'ACTIVE', roleId: adminRole.id, departmentId: mgmt.id } });
+  if (!(await db.user.findUnique({ where: { email } }))) {
+    await db.user.create({ data: { email, fullName: 'Afandy Admin', passwordHash: await bcrypt.hash(config.SUPER_ADMIN_PASSWORD, opts.rounds ?? config.BCRYPT_ROUNDS), status: 'ACTIVE', roleId: adminRole.id, departmentId: mgmt.id } });
   }
-  for (const n of ['Salaries', 'Rent', 'Utilities', 'Advertising', 'Government fees', 'Other']) await prisma.expenseCategory.upsert({ where: { name: n }, update: {}, create: { name: n } });
+  for (const n of EXPENSE_CATEGORIES) await db.expenseCategory.upsert({ where: { name: n }, update: {}, create: { name: n } });
 }
 
 /** Development demo data (never loaded in production). */

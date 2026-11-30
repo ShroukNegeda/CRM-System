@@ -6,8 +6,7 @@ import { useRealtime } from './socket';
 const { listeners, connect, disconnect, emit, mockIo, refreshSession, getAccessToken } = vi.hoisted(() => {
   const listeners = new Map<string, (...args: any[]) => void>();
   const connect = vi.fn(); const disconnect = vi.fn(); const emit = vi.fn();
-  let socket: any;
-  socket = { on: vi.fn((event: string, handler: (...args: any[]) => void) => { listeners.set(event, handler); return socket; }), connect, disconnect, emit };
+  const socket: any = { on: vi.fn((event: string, handler: (...args: any[]) => void) => { listeners.set(event, handler); return socket; }), connect, disconnect, emit };
   return { listeners, connect, disconnect, emit, mockIo: vi.fn((..._args: unknown[]) => socket), refreshSession: vi.fn(), getAccessToken: vi.fn(() => 'fresh-access-token') };
 });
 

@@ -38,7 +38,7 @@ export function useNav() { const { can } = useAuth(); return NAV.filter((i) => !
 export function Layout() {
   const { me, logout } = useAuth(); const { t, fmt } = useT(); const nav = useNav(); const qc = useQueryClient(); const loc = useLocation();
   const [open, setOpen] = useState(false); const bell = useMenu(); const user = useMenu();
-  useRealtime(!!me);
+  useRealtime(!!me && import.meta.env.VITE_ENABLE_REALTIME !== 'false');
   const notes = useQuery({ queryKey: ['notifications'], queryFn: () => get('/notifications', { limit: 15 }), enabled: !!me, refetchInterval: 60_000 });
   const unread = (notes.data?.meta?.unreadCount as number) ?? 0;
   const setPresence = async (status: 'ONLINE' | 'BUSY') => { await patch('/presence', { status }); qc.invalidateQueries({ queryKey: ['presence'] }); };
